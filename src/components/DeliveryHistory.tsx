@@ -5,7 +5,7 @@ import { resolveDeliveryLocation } from "@/lib/delivery-location";
 import { deliveryFinishingDraft } from "@/lib/delivery-draft";
 import { MapsNavigationLink } from "@/components/MapsNavigationLink";
 
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { MapPin, Navigation, Plus, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
@@ -59,6 +59,51 @@ export const DeliveryHistory = memo(function DeliveryHistory() {
     stops: Stop[];
   } | null>("entregas.finishing", null, (value) => deliveryFinishingDraft.parse(value));
   const clearLegacyDraft = useCallback(() => setLegacyDraft(null), [setLegacyDraft]);
+  const sentinel = useRef<HTMLDivElement>(null);
+  const loadingMore = useRef(false);
+  const hasMore = data.length > visible || Boolean(history.hasNextPage);
+  const loadMore = useCallback(async () => {
+    if (loadingMore.current || history.isFetching || history.fetchStatus === "paused" || !hasMore)
+      return;
+    loadingMore.current = true;
+    try {
+      if (visible >= data.length) {
+        const result = await history.fetchNextPage();
+        if (result.isError) return;
+      }
+      setVisible((value) => value + 20);
+    } finally {
+      loadingMore.current = false;
+    }
+  }, [
+    data.length,
+    visible,
+    hasMore,
+    history.isFetching,
+    history.fetchStatus,
+    history.fetchNextPage,
+  ]);
+
+  useEffect(() => {
+    const target = sentinel.current;
+    if (
+      !target ||
+      !hasMore ||
+      history.isError ||
+      history.isFetching ||
+      history.fetchStatus === "paused" ||
+      typeof IntersectionObserver === "undefined"
+    )
+      return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting) void loadMore();
+      },
+      { rootMargin: "240px 0px" },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [hasMore, history.isError, history.isFetching, history.fetchStatus, loadMore]);
 
   return (
     <SectionCard
@@ -93,7 +138,11 @@ export const DeliveryHistory = memo(function DeliveryHistory() {
             : "Carregando entregas…"}
         </p>
       ) : history.isError && !data.length ? null : data.length ? (
-        <ul className="divide-y divide-border">
+        <ul
+          className="divide-y divide-border"
+          aria-label="Entregas no período"
+          aria-busy={history.isFetchingNextPage}
+        >
           {data.slice(0, visible).map((delivery) => (
             <DeliveryHistoryItem
               key={delivery.id}
@@ -114,22 +163,31 @@ export const DeliveryHistory = memo(function DeliveryHistory() {
           </Button>
         </p>
       )}
-      {(data.length > visible || history.hasNextPage) && (
-        <Button
-          className="mt-3 w-full min-h-11"
-          variant="outline"
-          disabled={history.isFetchingNextPage || history.fetchStatus === "paused"}
-          onClick={async () => {
-            if (visible >= data.length) {
-              const result = await history.fetchNextPage();
-              if (result.isError) return;
-            }
-            setVisible((value) => value + 20);
-          }}
-        >
-          {history.isFetchingNextPage ? "Carregando…" : "Carregar mais 20"}
-        </Button>
+      {hasMore && (
+        <div ref={sentinel} className="mt-3 min-h-11">
+          <Button
+            className="w-full min-h-11"
+            variant="outline"
+            disabled={history.isFetching || history.fetchStatus === "paused"}
+            onClick={() => void loadMore()}
+          >
+            {history.isFetchingNextPage ? "Carregando…" : "Carregar mais 20"}
+          </Button>
+        </div>
       )}
+      <p
+        role="status"
+        aria-live="polite"
+        className="mt-2 text-center text-xs text-muted-foreground"
+      >
+        {history.isFetchingNextPage
+          ? "Carregando próximas entregas…"
+          : data.length && !hasMore
+            ? "Todas as entregas do período foram carregadas."
+            : history.fetchStatus === "paused" && hasMore
+              ? "Aguardando conexão para carregar mais entregas."
+              : ""}
+      </p>
     </SectionCard>
   );
 });
@@ -281,11 +339,13 @@ const DeliveryHistoryItem = memo(function DeliveryHistoryItem({
       key={d.id}
       data-delivery-id={d.id}
       className={
-        status === "em_rota" ? "my-3 rounded-xl border border-primary/20 bg-primary/5 p-3" : "py-4"
+        status === "em_rota"
+          ? "my-3 rounded-xl border border-primary/20 bg-primary/5 p-3"
+          : "delivery-history-record py-4"
       }
     >
-      <div className="flex items-start gap-3">
-        <div className="min-w-0 flex-1">
+      <div className="flex flex-wrap items-start gap-2 sm:flex-nowrap sm:gap-3">
+        <div className="min-w-0 flex-1 basis-full sm:basis-auto">
           <p className="text-sm font-medium">
             {d.app_name} · {brl(Number(d.earnings) + Number(d.tip))}
             {status === "em_rota" ? (
