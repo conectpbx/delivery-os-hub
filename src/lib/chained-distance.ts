@@ -232,7 +232,6 @@ export function useChainedDistance(deliveries: Delivery[]) {
     queryKey: ["chained-km", "v3", chainKey],
     enabled: potentialPoints >= 2,
     staleTime: 1000 * 60 * 60 * 24,
-    gcTime: 1000 * 60 * 60 * 24 * 7,
     refetchOnWindowFocus: false,
     queryFn: ({ signal }) => calculateChainedDistance(deliveries, fetchRouteWithFallback, signal),
   });

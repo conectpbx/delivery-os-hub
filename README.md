@@ -596,3 +596,13 @@ Teste do Dashboard com conclusão sem notificação realtime (dados simulados, r
 ```sh
 SMOKE_BASE_URL=http://127.0.0.1:3080 SMOKE_MODULES_ONLY=1 SMOKE_MODULE_NAMES=dashboard SMOKE_DASHBOARD_CARDS=1 SMOKE_OPERATION_REFRESH=1 python scripts/smoke-deliveries.py
 ```
+
+### Falha na abertura inicial (SSR)
+
+A mensagem antiga **This page didn't load** era produzida pelo fallback do servidor, antes de o aplicativo carregar. Não identifica por si só um erro de cache ou um módulo inexistente.
+
+- Consultas SSR usam `gcTime: Infinity`, o padrão de servidor do TanStack Query: sem timers de sete dias retendo os caches de cada requisição. Os caches do navegador mantêm sete dias para uso offline; o cálculo de pontos encadeados herda essa política.
+- A inicialização do handler compartilha uma única tentativa entre requisições simultâneas. Se essa tentativa falhar, uma requisição posterior pode tentar novamente; a rejeição não fica armazenada indefinidamente.
+- Falhas fatais continuam retornando HTTP 500 com `Cache-Control: no-store`, agora com texto em português e referência `SSR-…`. A mesma referência aparece no cabeçalho `X-Error-Reference` e no log do servidor com método e caminho, sem parâmetros da URL. Os dados e rascunhos do dispositivo não são apagados.
+
+Os testes simulam a falha e posterior recuperação da inicialização e verificam que 20 requisições SSR não criam timers longos de GC. Para investigar uma ocorrência de produção, correlacione a referência mostrada na tela com o log do servidor: a página genérica não basta para confirmar a causa de uma falha diária.
