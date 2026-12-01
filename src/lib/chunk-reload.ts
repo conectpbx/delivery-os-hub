@@ -64,6 +64,11 @@ export function recoverFromChunkError(error: unknown): boolean {
 export function installChunkReloadRecovery() {
   if (installed || typeof window === "undefined") return;
   installed = true;
+  try {
+    sessionStorage.removeItem("dos-error-retry");
+  } catch {
+    /* storage unavailable */
+  }
   window.addEventListener("vite:preloadError", (e) => {
     const err =
       (e as Event & { payload?: unknown }).payload ?? "Failed to fetch dynamically imported module";

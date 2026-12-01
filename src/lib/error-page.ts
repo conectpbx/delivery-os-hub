@@ -1,9 +1,9 @@
 export function renderErrorPage(): string {
   return `<!doctype html>
-<html lang="en">
+<html lang="pt-BR">
   <head>
     <meta charset="utf-8" />
-    <title>This page didn't load</title>
+    <title>Reconectando…</title>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <style>
       body { font: 15px/1.5 system-ui, -apple-system, sans-serif; background: #fafafa; color: #111; display: grid; place-items: center; min-height: 100vh; margin: 0; padding: 1.5rem; }
@@ -18,13 +18,29 @@ export function renderErrorPage(): string {
   </head>
   <body>
     <div class="card">
-      <h1>This page didn't load</h1>
-      <p>Something went wrong on our end. You can try refreshing or head back home.</p>
+      <h1 id="t">Reconectando ao Delivery OS…</h1>
+      <p id="m">O servidor demorou para responder. Vamos tentar de novo automaticamente.</p>
       <div class="actions">
-        <button class="primary" onclick="location.reload()">Try again</button>
-        <a class="secondary" href="/">Go home</a>
+        <button class="primary" onclick="location.reload()">Tentar agora</button>
+        <a class="secondary" href="/">Ir para o início</a>
       </div>
     </div>
+    <script>
+      (function () {
+        var key = "dos-error-retry";
+        var n = 0;
+        try { n = Number(sessionStorage.getItem(key) || "0"); } catch (e) {}
+        if (n >= 4) {
+          document.getElementById("t").textContent = "Não foi possível carregar a página";
+          document.getElementById("m").textContent = "Verifique sua internet e toque em Tentar agora.";
+          try { sessionStorage.removeItem(key); } catch (e) {}
+          return;
+        }
+        var delay = [1500, 3000, 6000, 10000][n];
+        try { sessionStorage.setItem(key, String(n + 1)); } catch (e) {}
+        setTimeout(function () { location.reload(); }, delay);
+      })();
+    </script>
   </body>
 </html>`;
 }
