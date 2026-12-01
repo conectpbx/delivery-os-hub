@@ -24,6 +24,7 @@ export function AppPerformance({
   detailed = false,
   time,
   bonuses = [],
+  summaryOnlyForSelection = false,
 }: {
   deliveries: Delivery[];
   costPerKm: number;
@@ -31,6 +32,7 @@ export function AppPerformance({
   detailed?: boolean;
   time: AppInsightTime;
   bonuses?: AppChallenge[];
+  summaryOnlyForSelection?: boolean;
 }) {
   const [selected, setSelected] = useState("");
   const [page, setPage] = useState(0);
@@ -176,42 +178,49 @@ export function AppPerformance({
         <EmptyState>Sem entregas no período selecionado.</EmptyState>
       ) : (
         <>
-          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {[
-              ["Receita de entregas", brl(revenue)],
-              ["Bonificações recebidas", brl(bonusRevenue)],
-              ["Receita total", brl(revenue + bonusRevenue)],
-              ["Resultado estimado", brl(revenue + bonusRevenue - cost)],
-              ["Entregas", String(filtered.length)],
-              ["Quilometragem", `${num(km)} km`],
-              ["Gratificações do cliente", brl(tips)],
-              ["Custo estimado por km", brl(cost)],
-              ["Ticket médio de entregas", filtered.length ? brl(revenue / filtered.length) : "—"],
-              ["Receita por km", km > 0 ? brl(revenue / km) : "—"],
-            ].map(([label, value]) => (
-              <div key={label} className="rounded-lg bg-muted/50 p-3">
-                <dt className="text-xs text-muted-foreground">{label}</dt>
-                <dd className="mt-1 text-lg font-semibold tabular-nums">{value}</dd>
-              </div>
-            ))}
-          </dl>
-          {detailed && (
-            <dl className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
-              {(
-                [
-                  ["Pix", "pix"],
-                  ["Crédito", "credito"],
-                  ["Dinheiro", "dinheiro"],
-                ] as const
-              ).map(([label, method]) => (
-                <div key={method} className="rounded-lg border border-border p-3">
-                  <dt className="text-xs text-muted-foreground">{label}</dt>
-                  <dd className="mt-1 text-sm font-semibold tabular-nums">
-                    {brl(summaries.reduce((v, r) => v + r.payments[method], 0))}
-                  </dd>
-                </div>
-              ))}
-            </dl>
+          {(!summaryOnlyForSelection || active) && (
+            <>
+              <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                {[
+                  ["Receita de entregas", brl(revenue)],
+                  ["Bonificações recebidas", brl(bonusRevenue)],
+                  ["Receita total", brl(revenue + bonusRevenue)],
+                  ["Resultado estimado", brl(revenue + bonusRevenue - cost)],
+                  ["Entregas", String(filtered.length)],
+                  ["Quilometragem", `${num(km)} km`],
+                  ["Gratificações do cliente", brl(tips)],
+                  ["Custo estimado por km", brl(cost)],
+                  [
+                    "Ticket médio de entregas",
+                    filtered.length ? brl(revenue / filtered.length) : "—",
+                  ],
+                  ["Receita por km", km > 0 ? brl(revenue / km) : "—"],
+                ].map(([label, value]) => (
+                  <div key={label} className="rounded-lg bg-muted/50 p-3">
+                    <dt className="text-xs text-muted-foreground">{label}</dt>
+                    <dd className="mt-1 text-lg font-semibold tabular-nums">{value}</dd>
+                  </div>
+                ))}
+              </dl>
+              {detailed && (
+                <dl className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {(
+                    [
+                      ["Pix", "pix"],
+                      ["Crédito", "credito"],
+                      ["Dinheiro", "dinheiro"],
+                    ] as const
+                  ).map(([label, method]) => (
+                    <div key={method} className="rounded-lg border border-border p-3">
+                      <dt className="text-xs text-muted-foreground">{label}</dt>
+                      <dd className="mt-1 text-sm font-semibold tabular-nums">
+                        {brl(summaries.reduce((v, r) => v + r.payments[method], 0))}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+            </>
           )}
           <p className="mt-3 text-xs text-muted-foreground">
             Resultado estimado = receita com gratificações do cliente e bonificações recebidas menos

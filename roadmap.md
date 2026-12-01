@@ -22,3 +22,6 @@
 - [ ] Conferir medição automática e pontos de rota na conta (sem sessão disponível; requer login na prévia)
 - [x] Preservar km no modo Rápido e conferir correção autenticada no histórico (22 testes; estimativa de 4,2 km salva e reaberta; celular sem sobreposição)
 - [x] Unificar filtro semanal de segunda a domingo no Dashboard, Entregas, Financeiro e Relatórios (33 testes aprovados e quatro telas verificadas com sessão)
+- [x] Melhorar rolagem do histórico com carregamento progressivo e renderização eficiente (20 → 80 registros únicos sem cliques)
+- [x] Consolidar relatórios sem repetição, preservando detalhes em celular, tablet e computador
+- [x] Validar histórico progressivo e relatórios com sessão, exportação, impressão e telas de 390, 930 e 1440 px; 203 testes aprovados

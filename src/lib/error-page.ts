@@ -19,14 +19,30 @@ export function renderErrorPage(reference = "SSR"): string {
   </head>
   <body>
     <div class="card">
-      <h1>Não foi possível abrir o aplicativo</h1>
-      <p>O servidor não conseguiu carregar esta página. Aguarde alguns segundos e tente novamente. Seus registros e rascunhos não foram apagados.</p>
+      <h1 id="t">Reconectando ao Delivery OS…</h1>
+      <p id="m">O servidor não conseguiu carregar esta página. Vamos tentar novamente automaticamente. Seus registros e rascunhos não foram apagados.</p>
       <p>Referência: <code>${safeReference}</code></p>
       <div class="actions">
         <button class="primary" onclick="location.reload()">Tentar novamente</button>
         <a class="secondary" href="/">Voltar ao início</a>
       </div>
     </div>
+    <script>
+      (function () {
+        var key = "dos-error-retry";
+        var n = 0;
+        try { n = Number(sessionStorage.getItem(key) || "0"); } catch (e) {}
+        if (n >= 4) {
+          document.getElementById("t").textContent = "Não foi possível carregar a página";
+          document.getElementById("m").textContent = "Verifique sua internet e toque em Tentar novamente.";
+          try { sessionStorage.removeItem(key); } catch (e) {}
+          return;
+        }
+        var delay = [1500, 3000, 6000, 10000][n];
+        try { sessionStorage.setItem(key, String(n + 1)); } catch (e) {}
+        setTimeout(function () { location.reload(); }, delay);
+      })();
+    </script>
   </body>
 </html>`;
 }

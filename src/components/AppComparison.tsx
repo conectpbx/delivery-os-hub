@@ -182,7 +182,7 @@ export function AppComparison({
                           <Trophy className="size-3 text-primary" />
                           {l.label}
                         </p>
-                        <p className="truncate text-sm font-semibold">{l.r.app}</p>
+                        <p className="break-words text-sm font-semibold">{l.r.app}</p>
                         <p className="text-xs tabular-nums text-muted-foreground">{l.v(l.r)}</p>
                       </div>
                     ) : null,
@@ -195,7 +195,7 @@ export function AppComparison({
           <ul className="space-y-2">
             {sorted.map((r, i) => (
               <li key={r.app} className="rounded-lg border border-border/70 p-3">
-                <div className="flex items-start gap-3">
+                <div className="flex flex-wrap items-start gap-3 sm:flex-nowrap">
                   <span
                     className={cn(
                       "grid size-7 shrink-0 place-items-center rounded-lg text-xs font-semibold",
@@ -207,13 +207,13 @@ export function AppComparison({
                     {i + 1}
                   </span>
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-semibold">{r.app}</p>
+                    <p className="break-words text-sm font-semibold">{r.app}</p>
                     <p className="text-xs text-muted-foreground">
                       {r.count} entregas{multi ? ` (${pct(r.countShare)})` : ""} · {num(r.km)} km ·{" "}
                       {brl(r.perKm)}/km
                     </p>
                   </div>
-                  <div className="shrink-0 text-right">
+                  <div className="ml-auto max-w-full text-right">
                     <span
                       className={cn(
                         "block text-sm font-semibold tabular-nums",
@@ -259,9 +259,9 @@ export function AppComparison({
 
 function Item({ k, v }: { k: string; v: string }) {
   return (
-    <div className="flex justify-between gap-2">
-      <dt className="text-muted-foreground">{k}</dt>
-      <dd className="font-medium tabular-nums">{v}</dd>
+    <div className="flex min-w-0 flex-wrap justify-between gap-x-2 gap-y-1">
+      <dt className="min-w-0 break-words text-muted-foreground">{k}</dt>
+      <dd className="break-words font-medium tabular-nums">{v}</dd>
     </div>
   );
 }

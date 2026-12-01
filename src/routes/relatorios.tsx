@@ -5,10 +5,11 @@ import { BrandSpinner } from "@/components/BrandLoader";
 import { AppPerformance } from "@/components/AppPerformance";
 import { AppComparison } from "@/components/AppComparison";
 import { createFileRoute } from "@tanstack/react-router";
-import { Suspense, lazy, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import { flushSync } from "react-dom";
 
 const MonthsBarChart = lazy(() => import("@/components/charts/MonthsBarChart"));
-import { Clock3, FileDown, Gauge, PackageCheck, Printer, Route as RouteIcon } from "lucide-react";
+import { FileDown, Gauge, PackageCheck, Printer, Route as RouteIcon } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { OperationTimeStats } from "@/components/OperationTimeStats";
 import { JourneyPauseReport } from "@/components/JourneyPauseReport";
@@ -16,6 +17,13 @@ import { useOperationTime } from "@/lib/use-operation-time";
 import { deliveryMinutes } from "@/lib/operation-time";
 import { EmptyState, SectionCard, StatCard } from "@/components/ui-kit";
 import { Button } from "@/components/ui/button";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useDeliveries, useExpenses, useFuelings, useMaintenances, useProfile } from "@/lib/data";
 import {
   brl,
@@ -72,6 +80,18 @@ function Relatorios() {
   const period = usePeriodSelection(0);
   const time = useOperationTime(period.fromDate, period.toDate);
   const [granularity, setGranularity] = useState<ReportGranularity>("day");
+  const [printing, setPrinting] = useState(false);
+  useEffect(() => {
+    const beforePrint = () => flushSync(() => setPrinting(true));
+    const afterPrint = () => setPrinting(false);
+    window.addEventListener("beforeprint", beforePrint);
+    window.addEventListener("afterprint", afterPrint);
+    return () => {
+      window.removeEventListener("beforeprint", beforePrint);
+      window.removeEventListener("afterprint", afterPrint);
+    };
+  }, []);
+  const printPanelProps = printing ? { forceMount: true as const } : {};
 
   const deliveriesData = useMemo(() => deliveries.data ?? [], [deliveries.data]);
   const expensesData = useMemo(() => expenses.data ?? [], [expenses.data]);
@@ -306,39 +326,34 @@ function Relatorios() {
   return (
     <AppShell
       title="Relatórios"
-      subtitle={`Período: ${period.label} · comparação entre meses, PDF e Excel`}
+      subtitle={`Período: ${period.label}`}
       actions={
         <div className="flex flex-wrap gap-2">
           <PeriodFilter selection={period} />
-          <Button variant="outline" size="sm" className="gap-2" onClick={exportDeliveries}>
-            <FileDown className="size-4" /> Entregas (Excel)
-          </Button>
-          <Button variant="outline" size="sm" className="gap-2" onClick={exportMonths}>
-            <FileDown className="size-4" /> Resumo (Excel)
-          </Button>
-          <Button variant="outline" size="sm" className="gap-2" onClick={exportCosts}>
-            <FileDown className="size-4" /> Custos (Excel)
-          </Button>
-          <Button size="sm" className="gap-2" onClick={() => window.print()}>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" size="sm" className="min-h-11 gap-2">
+                <FileDown className="size-4" /> Exportar Excel
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={exportDeliveries}>Entregas do período</DropdownMenuItem>
+              <DropdownMenuItem onSelect={exportMonths}>Resumo mensal</DropdownMenuItem>
+              <DropdownMenuItem onSelect={exportCosts}>Custos do período</DropdownMenuItem>
+              <DropdownMenuItem onSelect={exportJourneys}>Jornadas do período</DropdownMenuItem>
+              <DropdownMenuItem onSelect={exportBreakdown}>
+                Detalhamento da operação
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Button size="sm" className="min-h-11 gap-2" onClick={() => window.print()}>
             <Printer className="size-4" /> Gerar PDF
-          </Button>
-          <Button variant="outline" size="sm" className="gap-2" onClick={exportJourneys}>
-            <FileDown className="size-4" /> Jornadas (Excel)
           </Button>
         </div>
       }
     >
       <PeriodSummary selection={period} />
-      <BonusIncome from={period.fromDate} to={period.toDate} deliveryRevenue={totalBase.revenue} />
-      <AppPerformance
-        bonuses={challenges.data ?? []}
-        detailed
-        deliveries={perDeliveries}
-        costPerKm={cpk + maintenanceReserve.costPerKm}
-        periodLabel={period.label}
-        time={{ from: period.fromDate, to: period.toDate, journeys: time.records, now: time.now }}
-      />
-      <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mt-4 grid grid-cols-2 gap-3 xl:grid-cols-4">
         <StatCard
           label="Receita acumulada"
           value={brl(total.revenue)}
@@ -365,7 +380,7 @@ function Relatorios() {
         />
       </div>
 
-      <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mt-3 grid grid-cols-2 gap-3 xl:grid-cols-4">
         <StatCard
           label="Quilômetros rodados"
           value={`${num(total.distance)} km`}
@@ -373,10 +388,9 @@ function Relatorios() {
           icon={<RouteIcon className="size-4" />}
         />
         <StatCard
-          label="Tempo total considerado"
-          value={minutesLabel(totalMinutes)}
-          hint={`${minutesLabel(time.deliveryMin)} em entregas · ${minutesLabel(time.unassignedMin)} fora das entregas`}
-          icon={<Clock3 className="size-4" />}
+          label="Valor médio por entrega"
+          value={brl(total.count ? totalBase.revenue / total.count : 0)}
+          hint="Entregas e gratificações, sem bonificações"
         />
         <StatCard
           label="Custo por km"
@@ -393,264 +407,331 @@ function Relatorios() {
         />
       </div>
 
-      <OperationTimeStats from={period.fromDate} to={period.toDate} />
-      <JourneyPauseReport
-        journeys={time.records}
-        from={period.fromDate}
-        to={period.toDate}
-        now={time.now}
-      />
-      <SectionCard
-        className="mt-4"
-        title="Detalhamento da operação"
-        description="Entregas, gastos e rentabilidade por período, sem bonificações; os recebimentos estão na composição da receita"
-        actions={
-          <div className="no-print flex flex-wrap items-center gap-2">
-            <div className="flex rounded-lg bg-muted p-1">
-              {(
-                [
-                  ["day", "Dia"],
-                  ["week", "Semana"],
-                  ["month", "Mês"],
-                ] as const
-              ).map(([value, label]) => (
-                <Button
-                  key={value}
-                  size="sm"
-                  variant={granularity === value ? "default" : "ghost"}
-                  className="h-7 px-3 text-xs"
-                  onClick={() => setGranularity(value)}
-                >
-                  {label}
-                </Button>
-              ))}
-            </div>
-            <Button variant="outline" size="sm" className="h-8 gap-2" onClick={exportBreakdown}>
-              <FileDown className="size-4" /> Exportar
-            </Button>
-          </div>
-        }
-      >
-        {breakdown.length ? (
-          <div>
-            <div className="space-y-3 md:hidden print:hidden">
-              {breakdown.map((row) => (
-                <article key={row.key} className="min-w-0 rounded-lg border border-border p-3">
-                  <h3 className="break-words text-sm font-semibold">
-                    {breakdownLabel(row.from, row.to, granularity)}
-                  </h3>
-                  <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-3 text-sm">
-                    {[
-                      ["Entregas", String(row.count)],
-                      ["Quilômetros", `${num(row.distance)} km`],
-                      ["Jornada registrada", minutesLabel(row.journeyMin)],
-                      ["Tempo total", minutesLabel(row.totalMin)],
-                      ["Entregas/rotas", minutesLabel(row.workedMin)],
-                      ["Fora das entregas", minutesLabel(row.unassignedMin)],
-                      ["Pausas", minutesLabel(row.pauseMin)],
-                      ["Receita", brl(row.revenue)],
-                      ["Gastos", brl(row.totalCost)],
-                      ["Combustível", brl(row.fuelCost)],
-                      ["Outros gastos", brl(row.otherCost)],
-                      ["Manutenção", brl(row.maintenanceCost)],
-                      ["Lucro", brl(row.profit)],
-                      ["Receita/km", brl(row.revenuePerKm)],
-                      ["Lucro/h", brl(row.profitPerHour)],
-                    ].map(([label, value]) => (
-                      <div key={label} className="min-w-0">
-                        <dt className="break-words text-xs text-muted-foreground">{label}</dt>
-                        <dd className="mt-1 break-words font-medium tabular-nums">{value}</dd>
-                      </div>
-                    ))}
-                  </dl>
-                </article>
-              ))}
-            </div>
-            <div className="hidden overflow-x-auto md:block print:block">
-              <table className="w-full min-w-[980px] text-sm">
-                <thead>
-                  <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                    <th className="pb-2 pr-4 font-medium">Período</th>
-                    <th className="px-2 pb-2 text-right font-medium">Entregas</th>
-                    <th className="px-2 pb-2 text-right font-medium">KM</th>
-                    <th className="px-2 pb-2 text-right font-medium">Jornada</th>
-                    <th className="px-2 pb-2 text-right font-medium">Entregas/rotas</th>
-                    <th className="px-2 pb-2 text-right font-medium">Fora das entregas</th>
-                    <th className="px-2 pb-2 text-right font-medium">Pausas</th>
-                    <th className="px-2 pb-2 text-right font-medium">Tempo total</th>
-                    <th className="px-2 pb-2 text-right font-medium">Receita</th>
-                    <th className="px-2 pb-2 text-right font-medium">Gastos</th>
-                    <th className="px-2 pb-2 text-right font-medium">Lucro</th>
-                    <th className="px-2 pb-2 text-right font-medium">R$/km</th>
-                    <th className="pl-2 pb-2 text-right font-medium">Lucro/h</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {breakdown.map((row) => (
-                    <tr key={row.key} className="border-b border-border/60 last:border-0">
-                      <td className="py-3 pr-4">
-                        <p className="font-medium">
-                          {breakdownLabel(row.from, row.to, granularity)}
-                        </p>
-                        <p className="text-xs text-muted-foreground">
-                          {brl(row.fuelCost)} combustível · {brl(row.otherCost)} outros
-                        </p>
-                      </td>
-                      <td className="px-2 py-3 text-right tabular-nums">{row.count}</td>
-                      <td className="px-2 py-3 text-right tabular-nums">{num(row.distance)}</td>
-                      <td className="px-2 py-3 text-right tabular-nums">
-                        {minutesLabel(row.journeyMin)}
-                      </td>
-                      <td className="px-2 py-3 text-right tabular-nums">
-                        {minutesLabel(row.workedMin)}
-                      </td>
-                      <td className="px-2 py-3 text-right tabular-nums">
-                        {minutesLabel(row.unassignedMin)}
-                      </td>
-                      <td className="px-2 py-3 text-right tabular-nums">
-                        {minutesLabel(row.pauseMin)}
-                      </td>
-                      <td className="px-2 py-3 text-right tabular-nums">
-                        <span>{minutesLabel(row.totalMin)}</span>
-                      </td>
-                      <td className="px-2 py-3 text-right tabular-nums">{brl(row.revenue)}</td>
-                      <td className="px-2 py-3 text-right tabular-nums text-destructive">
-                        {brl(row.totalCost)}
-                      </td>
-                      <td
-                        className={`px-2 py-3 text-right font-semibold tabular-nums ${row.profit >= 0 ? "text-success" : "text-destructive"}`}
-                      >
-                        {brl(row.profit)}
-                      </td>
-                      <td className="px-2 py-3 text-right tabular-nums">{brl(row.revenuePerKm)}</td>
-                      <td className="pl-2 py-3 text-right tabular-nums">
-                        {brl(row.profitPerHour)}
-                      </td>
-                    </tr>
+      <Tabs defaultValue="operation" className="mt-6 min-w-0">
+        <TabsList
+          aria-label="Detalhes dos relatórios"
+          className="no-print grid h-auto w-full grid-cols-2 gap-1 sm:grid-cols-4"
+        >
+          <TabsTrigger value="operation" className="min-h-11">
+            Operação
+          </TabsTrigger>
+          <TabsTrigger value="apps" className="min-h-11">
+            Aplicativos
+          </TabsTrigger>
+          <TabsTrigger value="costs" className="min-h-11">
+            Custos e receita
+          </TabsTrigger>
+          <TabsTrigger value="months" className="min-h-11">
+            Evolução mensal
+          </TabsTrigger>
+        </TabsList>
+        <TabsContent
+          value="operation"
+          {...printPanelProps}
+          className="report-details data-[state=inactive]:hidden print:block"
+        >
+          <OperationTimeStats time={time} from={period.fromDate} to={period.toDate} />
+          <SectionCard
+            className="report-section mt-4"
+            title="Detalhamento da operação"
+            description="Entregas, gastos e rentabilidade por período, sem bonificações; os recebimentos estão na composição da receita"
+            actions={
+              <div className="no-print flex flex-wrap items-center gap-2">
+                <div className="flex rounded-lg bg-muted p-1">
+                  {(
+                    [
+                      ["day", "Dia"],
+                      ["week", "Semana"],
+                      ["month", "Mês"],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <Button
+                      key={value}
+                      size="sm"
+                      variant={granularity === value ? "default" : "ghost"}
+                      className="h-7 px-3 text-xs"
+                      onClick={() => setGranularity(value)}
+                    >
+                      {label}
+                    </Button>
                   ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        ) : (
-          <EmptyState>Nenhum lançamento encontrado neste período.</EmptyState>
-        )}
-      </SectionCard>
-
-      <SectionCard
-        className="mt-4"
-        title="Detalhamento dos custos"
-        description={`Período: ${period.label}`}
-      >
-        {totalCost > 0 ? (
-          <ul className="space-y-1">
-            {costRows
-              .filter((r) => r.value > 0)
-              .map((r) => (
-                <li key={r.label} className="rounded-lg px-2 py-2.5 hover:bg-muted/50">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium">{r.label}</p>
-                      {r.hint ? (
-                        <p className="truncate text-xs text-muted-foreground">{r.hint}</p>
-                      ) : null}
-                    </div>
-                    <div className="shrink-0 text-right">
-                      <span className="block text-sm font-semibold tabular-nums">
-                        {brl(r.value)}
-                      </span>
-                      <span className="text-xs text-muted-foreground">
-                        {num(totalCost ? (r.value / totalCost) * 100 : 0)}%
-                      </span>
-                    </div>
-                  </div>
-                  <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted">
-                    <div
-                      className="h-full rounded-full bg-destructive/70"
-                      style={{
-                        width: `${Math.min(100, totalCost ? (r.value / totalCost) * 100 : 0)}%`,
-                      }}
-                    />
-                  </div>
-                </li>
-              ))}
-            <li className="mt-2 flex items-center justify-between gap-3 border-t border-border px-2 pt-3">
-              <p className="text-sm font-semibold">Total considerado no lucro</p>
-              <span className="text-sm font-semibold tabular-nums text-destructive">
-                {brl(totalCost)}
-              </span>
-            </li>
-          </ul>
-        ) : (
-          <EmptyState>Nenhum custo registrado neste período.</EmptyState>
-        )}
-      </SectionCard>
-
-      <SectionCard
-        className="mt-4"
-        title="Comparação entre meses"
-        description="Receita x lucro operacional das entregas, sem bonificações"
-      >
-        {chart.length ? (
-          <div className="h-80 sm:h-96">
-            <Suspense
-              fallback={
-                <div className="flex size-full flex-col items-center justify-center gap-3">
-                  <BrandSpinner vehicle={profile.data?.vehicle} />
-                  <p className="text-sm text-muted-foreground">Carregando gráfico…</p>
                 </div>
-              }
-            >
-              <MonthsBarChart data={chart} />
-            </Suspense>
-          </div>
-        ) : (
-          <EmptyState>Sem dados suficientes para comparar meses.</EmptyState>
-        )}
-      </SectionCard>
-
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <SectionCard title="Resumo mensal de entregas (sem bonificações)">
-          {months.length ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                    <th className="py-2">Mês</th>
-                    <th className="py-2 text-right">Entregas</th>
-                    <th className="py-2 text-right">KM</th>
-                    <th className="py-2 text-right">Receita</th>
-                    <th className="py-2 text-right">Custos</th>
-                    <th className="py-2 text-right">Lucro</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[...months].reverse().map((m) => (
-                    <tr key={m.month} className="border-b border-border/60">
-                      <td className="py-2">{monthLabel(m.month)}</td>
-                      <td className="py-2 text-right tabular-nums">{m.count}</td>
-                      <td className="py-2 text-right tabular-nums">{num(m.km)}</td>
-                      <td className="py-2 text-right tabular-nums">{brl(m.revenue)}</td>
-                      <td className="py-2 text-right tabular-nums">{brl(m.cost)}</td>
-                      <td className="py-2 text-right font-medium tabular-nums">{brl(m.profit)}</td>
-                    </tr>
+                <Button variant="outline" size="sm" className="h-8 gap-2" onClick={exportBreakdown}>
+                  <FileDown className="size-4" /> Exportar
+                </Button>
+              </div>
+            }
+          >
+            {breakdown.length ? (
+              <div>
+                <div className="space-y-3 xl:hidden print:hidden">
+                  {breakdown.map((row) => (
+                    <article key={row.key} className="min-w-0 rounded-lg border border-border p-3">
+                      <h3 className="break-words text-sm font-semibold">
+                        {breakdownLabel(row.from, row.to, granularity)}
+                      </h3>
+                      <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-3 text-sm">
+                        {[
+                          ["Entregas", String(row.count)],
+                          ["Quilômetros", `${num(row.distance)} km`],
+                          ["Jornada registrada", minutesLabel(row.journeyMin)],
+                          ["Tempo total", minutesLabel(row.totalMin)],
+                          ["Entregas/rotas", minutesLabel(row.workedMin)],
+                          ["Fora das entregas", minutesLabel(row.unassignedMin)],
+                          ["Pausas", minutesLabel(row.pauseMin)],
+                          ["Receita", brl(row.revenue)],
+                          ["Gastos", brl(row.totalCost)],
+                          ["Combustível", brl(row.fuelCost)],
+                          ["Outros gastos", brl(row.otherCost)],
+                          ["Manutenção", brl(row.maintenanceCost)],
+                          ["Lucro", brl(row.profit)],
+                          ["Receita/km", brl(row.revenuePerKm)],
+                          ["Lucro/h", brl(row.profitPerHour)],
+                        ].map(([label, value]) => (
+                          <div key={label} className="min-w-0">
+                            <dt className="break-words text-xs text-muted-foreground">{label}</dt>
+                            <dd className="mt-1 break-words font-medium tabular-nums">{value}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </article>
                   ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <EmptyState>Nenhum mês registrado.</EmptyState>
-          )}
-        </SectionCard>
+                </div>
+                <div className="hidden overflow-x-auto xl:block print:block">
+                  <table className="w-full min-w-[980px] text-sm">
+                    <thead>
+                      <tr className="border-b border-border text-left text-xs text-muted-foreground">
+                        <th className="pb-2 pr-4 font-medium">Período</th>
+                        <th className="px-2 pb-2 text-right font-medium">Entregas</th>
+                        <th className="px-2 pb-2 text-right font-medium">KM</th>
+                        <th className="px-2 pb-2 text-right font-medium">Jornada</th>
+                        <th className="px-2 pb-2 text-right font-medium">Entregas/rotas</th>
+                        <th className="px-2 pb-2 text-right font-medium">Fora das entregas</th>
+                        <th className="px-2 pb-2 text-right font-medium">Pausas</th>
+                        <th className="px-2 pb-2 text-right font-medium">Tempo total</th>
+                        <th className="px-2 pb-2 text-right font-medium">Receita</th>
+                        <th className="px-2 pb-2 text-right font-medium">Gastos</th>
+                        <th className="px-2 pb-2 text-right font-medium">Lucro</th>
+                        <th className="px-2 pb-2 text-right font-medium">R$/km</th>
+                        <th className="pl-2 pb-2 text-right font-medium">Lucro/h</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {breakdown.map((row) => (
+                        <tr key={row.key} className="border-b border-border/60 last:border-0">
+                          <td className="py-3 pr-4">
+                            <p className="font-medium">
+                              {breakdownLabel(row.from, row.to, granularity)}
+                            </p>
+                            <p className="text-xs text-muted-foreground">
+                              {brl(row.fuelCost)} combustível · {brl(row.otherCost)} outros
+                            </p>
+                          </td>
+                          <td className="px-2 py-3 text-right tabular-nums">{row.count}</td>
+                          <td className="px-2 py-3 text-right tabular-nums">{num(row.distance)}</td>
+                          <td className="px-2 py-3 text-right tabular-nums">
+                            {minutesLabel(row.journeyMin)}
+                          </td>
+                          <td className="px-2 py-3 text-right tabular-nums">
+                            {minutesLabel(row.workedMin)}
+                          </td>
+                          <td className="px-2 py-3 text-right tabular-nums">
+                            {minutesLabel(row.unassignedMin)}
+                          </td>
+                          <td className="px-2 py-3 text-right tabular-nums">
+                            {minutesLabel(row.pauseMin)}
+                          </td>
+                          <td className="px-2 py-3 text-right tabular-nums">
+                            <span>{minutesLabel(row.totalMin)}</span>
+                          </td>
+                          <td className="px-2 py-3 text-right tabular-nums">{brl(row.revenue)}</td>
+                          <td className="px-2 py-3 text-right tabular-nums text-destructive">
+                            {brl(row.totalCost)}
+                          </td>
+                          <td
+                            className={`px-2 py-3 text-right font-semibold tabular-nums ${row.profit >= 0 ? "text-success" : "text-destructive"}`}
+                          >
+                            {brl(row.profit)}
+                          </td>
+                          <td className="px-2 py-3 text-right tabular-nums">
+                            {brl(row.revenuePerKm)}
+                          </td>
+                          <td className="pl-2 py-3 text-right tabular-nums">
+                            {brl(row.profitPerHour)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : (
+              <EmptyState>Nenhum lançamento encontrado neste período.</EmptyState>
+            )}
+          </SectionCard>
 
-        <AppComparison
-          detailed
-          deliveries={perDeliveries}
-          costPerKm={cpk + maintenanceReserve.costPerKm}
-          periodLabel={`Período: ${period.label}`}
-          time={{ from: period.fromDate, to: period.toDate, journeys: time.records, now: time.now }}
-        />
-      </div>
+          <JourneyPauseReport
+            journeys={time.records}
+            from={period.fromDate}
+            to={period.toDate}
+            now={time.now}
+          />
+        </TabsContent>
+        <TabsContent
+          value="apps"
+          {...printPanelProps}
+          className="report-details data-[state=inactive]:hidden print:block"
+        >
+          <AppComparison
+            detailed
+            deliveries={perDeliveries}
+            costPerKm={cpk + maintenanceReserve.costPerKm}
+            periodLabel={period.label}
+            time={{
+              from: period.fromDate,
+              to: period.toDate,
+              journeys: time.records,
+              now: time.now,
+            }}
+          />
+          <AppPerformance
+            detailed
+            summaryOnlyForSelection
+            bonuses={challenges.data ?? []}
+            deliveries={perDeliveries}
+            costPerKm={cpk + maintenanceReserve.costPerKm}
+            periodLabel={period.label}
+            time={{
+              from: period.fromDate,
+              to: period.toDate,
+              journeys: time.records,
+              now: time.now,
+            }}
+          />
+        </TabsContent>
+        <TabsContent
+          value="costs"
+          {...printPanelProps}
+          className="report-details data-[state=inactive]:hidden print:block"
+        >
+          <BonusIncome
+            from={period.fromDate}
+            to={period.toDate}
+            deliveryRevenue={totalBase.revenue}
+          />
+          <SectionCard
+            className="report-section mt-4"
+            title="Detalhamento dos custos"
+            description={`Período: ${period.label}`}
+          >
+            {totalCost > 0 ? (
+              <ul className="space-y-1">
+                {costRows
+                  .filter((r) => r.value > 0)
+                  .map((r) => (
+                    <li key={r.label} className="rounded-lg px-2 py-2.5 hover:bg-muted/50">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium">{r.label}</p>
+                          {r.hint ? (
+                            <p className="truncate text-xs text-muted-foreground">{r.hint}</p>
+                          ) : null}
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <span className="block text-sm font-semibold tabular-nums">
+                            {brl(r.value)}
+                          </span>
+                          <span className="text-xs text-muted-foreground">
+                            {num(totalCost ? (r.value / totalCost) * 100 : 0)}%
+                          </span>
+                        </div>
+                      </div>
+                      <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted">
+                        <div
+                          className="h-full rounded-full bg-destructive/70"
+                          style={{
+                            width: `${Math.min(100, totalCost ? (r.value / totalCost) * 100 : 0)}%`,
+                          }}
+                        />
+                      </div>
+                    </li>
+                  ))}
+                <li className="mt-2 flex items-center justify-between gap-3 border-t border-border px-2 pt-3">
+                  <p className="text-sm font-semibold">Total considerado no lucro</p>
+                  <span className="text-sm font-semibold tabular-nums text-destructive">
+                    {brl(totalCost)}
+                  </span>
+                </li>
+              </ul>
+            ) : (
+              <EmptyState>Nenhum custo registrado neste período.</EmptyState>
+            )}
+          </SectionCard>
+        </TabsContent>
+        <TabsContent
+          value="months"
+          {...printPanelProps}
+          className="report-details data-[state=inactive]:hidden print:block"
+        >
+          <SectionCard
+            className="report-section mt-4"
+            title="Comparação entre meses"
+            description="Receita x lucro operacional das entregas, sem bonificações"
+          >
+            {chart.length ? (
+              <div className="h-80 sm:h-96">
+                <Suspense
+                  fallback={
+                    <div className="flex size-full flex-col items-center justify-center gap-3">
+                      <BrandSpinner vehicle={profile.data?.vehicle} />
+                      <p className="text-sm text-muted-foreground">Carregando gráfico…</p>
+                    </div>
+                  }
+                >
+                  <MonthsBarChart data={chart} />
+                </Suspense>
+              </div>
+            ) : (
+              <EmptyState>Sem dados suficientes para comparar meses.</EmptyState>
+            )}
+            <h3 className="mb-3 mt-6 text-sm font-semibold">
+              Resumo mensal de entregas (sem bonificações)
+            </h3>
+            {months.length ? (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[620px] text-sm">
+                  <thead>
+                    <tr className="border-b border-border text-left text-xs text-muted-foreground">
+                      <th className="py-2">Mês</th>
+                      <th className="py-2 text-right">Entregas</th>
+                      <th className="py-2 text-right">KM</th>
+                      <th className="py-2 text-right">Receita</th>
+                      <th className="py-2 text-right">Custos</th>
+                      <th className="py-2 text-right">Lucro</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...months].reverse().map((m) => (
+                      <tr key={m.month} className="border-b border-border/60">
+                        <td className="py-2">{monthLabel(m.month)}</td>
+                        <td className="py-2 text-right tabular-nums">{m.count}</td>
+                        <td className="py-2 text-right tabular-nums">{num(m.km)}</td>
+                        <td className="py-2 text-right tabular-nums">{brl(m.revenue)}</td>
+                        <td className="py-2 text-right tabular-nums">{brl(m.cost)}</td>
+                        <td className="py-2 text-right font-medium tabular-nums">
+                          {brl(m.profit)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <EmptyState>Nenhum mês registrado.</EmptyState>
+            )}
+          </SectionCard>
+        </TabsContent>
+      </Tabs>
     </AppShell>
   );
 }

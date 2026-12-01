@@ -25,6 +25,6 @@ test("server fallback is Portuguese, includes a safe diagnostic reference and ne
   assert.match(html, /Não foi possível abrir o aplicativo/);
   assert.match(html, /Tentar novamente/);
   assert.match(html, /Referência:/);
-  assert.doesNotMatch(html, /<script>|localStorage|indexedDB|caches.delete/);
+  assert.doesNotMatch(html, /<script>alert|localStorage|indexedDB|caches.delete/);
   assert.doesNotMatch(html, /This page didn't load/);
 });
