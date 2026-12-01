@@ -48,6 +48,7 @@ created = []
 updated = []
 maintenance_created = []
 maintenance_failure = True
+costs_incremented = False
 if os.environ.get("SMOKE_DASHBOARD_CARDS"):
     for index, record in enumerate(rows[:45]):
         record["status"] = "concluida"
@@ -90,9 +91,9 @@ def handle(route):
     elif path.endswith("/fuelings") and os.environ.get("SMOKE_DASHBOARD_CARDS"):
         if os.environ.get("SMOKE_COSTS_ERROR"):
             return route.fulfill(status=503, content_type="application/json", headers=headers, body=json.dumps({"message": "fixture cost failure"}))
-        result = [{"id": "fuel-cost", "user_id": USER_ID, "liters": 15, "price_per_liter": 6.75, "total": 101.25, "occurred_at": iso(now), "odometer": 10000, "station": "Posto teste"}]
+        result = [{"id": "fuel-cost", "user_id": USER_ID, "liters": 15, "price_per_liter": 6.75, "total": 121.25 if costs_incremented else 101.25, "occurred_at": iso(now), "odometer": 10000, "station": "Posto teste"}]
     elif path.endswith("/expenses") and os.environ.get("SMOKE_DASHBOARD_CARDS"):
-        result = [{"id": "expense-cost", "user_id": USER_ID, "category": "Alimentação", "amount": 30.5, "occurred_at": iso(now), "description": "Despesa teste", "allocation_method": "immediate"}]
+        result = [{"id": "expense-cost", "user_id": USER_ID, "category": "Alimentação", "amount": 40.5 if costs_incremented else 30.5, "occurred_at": iso(now), "description": "Despesa teste", "allocation_method": "immediate"}]
     elif path.endswith("/work_journeys") and os.environ.get("SMOKE_FINANCE_PERFORMANCE"):
         result = [{"id": f"journey-{index}", "user_id": USER_ID, "started_at": iso(now - timedelta(minutes=index + 2)), "ended_at": iso(now - timedelta(minutes=index + 1)), "distance_km": 1, "pauses": []} for index in range(25)]
     elif path.endswith("/gps_route_sessions") and os.environ.get("SMOKE_FINANCE_PERFORMANCE"):
@@ -182,7 +183,7 @@ with sync_playwright() as p:
     if os.environ.get("SMOKE_PWA_NAVIGATION"):
         context.add_init_script("sessionStorage.setItem('fixture-document-boots', String(Number(sessionStorage.getItem('fixture-document-boots') || 0) + 1));")
     page = context.new_page()
-    if os.environ.get("SMOKE_OPERATION_REFRESH"):
+    if os.environ.get("SMOKE_OPERATION_REFRESH") or os.environ.get("SMOKE_COST_REFRESH"):
         page.clock.install()
     failures = []
     page.on("pageerror", lambda error: failures.append(str(error)))
@@ -237,8 +238,21 @@ with sync_playwright() as p:
                 expect(page.get_by_label("Litros", exact=True)).to_have_value("12,5")
                 print("Financeiro: deferred GPS queries, completed-route polling disabled, history pagination and form preservation passed", flush=True)
             if route_name == "dashboard" and os.environ.get("SMOKE_DASHBOARD_CARDS"):
+                expect(page.get_by_role("button", name="Semanal", exact=True)).to_have_attribute("aria-pressed", "true")
                 cost_card = page.get_by_text("Custos registrados", exact=True).first.locator("..").locator("..")
                 expect(cost_card.get_by_text("Indisponível" if os.environ.get("SMOKE_COSTS_ERROR") else re.compile(r"R\$\s*151,75"), exact=True)).to_be_visible(timeout=20000)
+                if os.environ.get("SMOKE_COST_REFRESH"):
+                    costs_incremented = True
+                    maintenance_created[0]["cost"] = 50
+                    page.clock.fast_forward(31000)
+                    expect(cost_card.get_by_text(re.compile(r"R\$\s*211,75"), exact=True)).to_be_visible(timeout=20000)
+                    bounded_costs = [(path, query) for method,path,query in requests if path.endswith(("/fuelings", "/expenses", "/maintenances")) and method == "GET" and ("occurred_at" in query or "performed_at" in query)]
+                    assert {path.rsplit("/", 1)[1] for path,query in bounded_costs} == {"fuelings", "expenses", "maintenances"}, "all three cost queries are bounded to the selected period"
+                    costs_incremented = False
+                    maintenance_created[0]["cost"] = 20
+                    cost_card.get_by_role("button", name="Atualizar custos registrados", exact=True).click()
+                    expect(cost_card.get_by_text(re.compile(r"R\$\s*151,75"), exact=True)).to_be_visible(timeout=20000)
+                    print("Costs: weekly default, missed-realtime refresh for all three categories, date-bounded queries and manual refresh passed", flush=True)
                 time_card = page.get_by_text("Tempo fora das entregas", exact=True).first.locator("..").locator("..")
                 if os.environ.get("SMOKE_OPERATION_REFRESH"):
                     expect(time_card.get_by_text("0min", exact=True)).to_be_visible(timeout=20000)
@@ -248,7 +262,7 @@ with sync_playwright() as p:
                     expect(time_card.get_by_text(re.compile(r"5[01]min"), exact=True)).to_be_visible(timeout=20000)
                     print("Operation time: a missed completion notification recovers via live refresh and restores waiting time", flush=True)
                 else:
-                    expect(time_card.get_by_text("1h 50min", exact=True)).to_be_visible(timeout=20000)
+                    expect(time_card.get_by_text(re.compile(r"1h 5[01]min") if os.environ.get("SMOKE_COST_REFRESH") else "1h 50min", exact=True)).to_be_visible(timeout=20000)
                 if os.environ.get("SMOKE_COSTS_ERROR"):
                     expect(page.get_by_role("button", name="Atualizar dados", exact=True)).to_be_visible()
                 assert any(path.endswith("/active_work_journeys") for method,path,query in requests), "reads the active journey without requiring a local tracker"

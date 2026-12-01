@@ -1,3 +1,4 @@
+import { localDateValue } from "./format";
 import type { QueryClient } from "@tanstack/react-query";
 import { calendarWeekRange } from "./calendar-week";
 export type ListRange = { from?: Date; to?: Date; overlap?: boolean };
@@ -9,10 +10,10 @@ export type ListScope = {
   app?: string;
   status?: string;
 };
-export function listScope(range: ListRange, field = "occurred_at"): ListScope {
+export function listScope(range: ListRange, field = "occurred_at", dateOnly = false): ListScope {
   return {
-    from: range.from?.toISOString() ?? null,
-    to: range.to?.toISOString() ?? null,
+    from: range.from ? (dateOnly ? localDateValue(range.from) : range.from.toISOString()) : null,
+    to: range.to ? (dateOnly ? localDateValue(range.to) : range.to.toISOString()) : null,
     field,
     mode: !range.overlap ? "date" : field === "started_at" ? "journey-overlap" : "delivery-overlap",
   };

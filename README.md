@@ -606,3 +606,15 @@ A mensagem antiga **This page didn't load** era produzida pelo fallback do servi
 - Falhas fatais continuam retornando HTTP 500 com `Cache-Control: no-store`, agora com texto em português e referência `SSR-…`. A mesma referência aparece no cabeçalho `X-Error-Reference` e no log do servidor com método e caminho, sem parâmetros da URL. Os dados e rascunhos do dispositivo não são apagados.
 
 Os testes simulam a falha e posterior recuperação da inicialização e verificam que 20 requisições SSR não criam timers longos de GC. Para investigar uma ocorrência de produção, correlacione a referência mostrada na tela com o log do servidor: a página genérica não basta para confirmar a causa de uma falha diária.
+
+### Custos registrados no Dashboard e filtro inicial
+
+O Dashboard abre por padrão na semana civil atual (segunda a domingo). O card **Custos registrados** soma pagamentos de abastecimentos, despesas e manutenções do período selecionado, sem substituir esses pagamentos pelas estimativas operacionais.
+
+As três consultas de custos do card usam filtros de período no banco; despesas e manutenções usam limites de data civil, e abastecimentos mantêm os limites com horário. O histórico utilizado para calcular médias de combustível e reservas permanece separado. No período atual, os custos são conferidos ao abrir/retornar à tela e a cada 30 segundos com a aba visível. O botão **Atualizar custos registrados** permite solicitar nova leitura a qualquer momento. Erros de consulta são exibidos como indisponibilidade, sem transformar falhas em valor zero.
+
+Teste com dados simulados: R$ 151,75 iniciais, alteração das três categorias sem evento realtime para R$ 211,75 e atualização manual de volta ao valor inicial:
+
+```sh
+SMOKE_BASE_URL=http://127.0.0.1:3100 SMOKE_MODULES_ONLY=1 SMOKE_MODULE_NAMES=dashboard SMOKE_DASHBOARD_CARDS=1 SMOKE_COST_REFRESH=1 python scripts/smoke-deliveries.py
+```

@@ -7,7 +7,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { Suspense, lazy, useMemo, useState } from "react";
 
 const RevenueAreaChart = lazy(() => import("@/components/charts/RevenueAreaChart"));
-import { Banknote, Fuel, Gauge, Timer, TrendingUp } from "lucide-react";
+import { Banknote, RefreshCw, Gauge, Timer, TrendingUp } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { OperationTimeStats } from "@/components/OperationTimeStats";
 import { useOperationTime } from "@/lib/use-operation-time";
@@ -79,7 +79,7 @@ const WEEKDAYS = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
 
 function Dashboard() {
   const now = useCalendarNow();
-  const [range, setRange] = useState<(typeof RANGES)[number]>(RANGES[2]);
+  const [range, setRange] = useState<(typeof RANGES)[number]>(RANGES[1]);
   const challenges = useAppChallenges();
   const { from, to } = useMemo(() => periodRange(range, now), [now, range]);
   const deliveryWindow = useMemo(() => {
@@ -94,6 +94,10 @@ function Dashboard() {
   const fuelings = useFuelings();
   const expenses = useExpenses();
   const maintenances = useMaintenances();
+  const liveCosts = to.getTime() >= Date.now();
+  const costFuelings = useFuelings({ from, to }, liveCosts);
+  const costExpenses = useExpenses({ from, to }, liveCosts);
+  const costMaintenances = useMaintenances({ from, to }, liveCosts);
   const profile = useProfile();
   const goals = useGoals();
 
@@ -115,16 +119,16 @@ function Dashboard() {
     [deliveriesData, from, to],
   );
   const periodExpenses = useMemo(
-    () => expensesData.filter((e) => inRange(e.occurred_at, from, to)),
-    [expensesData, from, to],
+    () => (costExpenses.data ?? []).filter((e) => inRange(e.occurred_at, from, to)),
+    [costExpenses.data, from, to],
   );
   const periodMaint = useMemo(
-    () => maintenancesData.filter((m) => inRange(m.performed_at, from, to)),
-    [maintenancesData, from, to],
+    () => (costMaintenances.data ?? []).filter((m) => inRange(m.performed_at, from, to)),
+    [costMaintenances.data, from, to],
   );
   const periodFuelings = useMemo(
-    () => fuelingsData.filter((f) => inRange(f.occurred_at, from, to)),
-    [fuelingsData, from, to],
+    () => (costFuelings.data ?? []).filter((f) => inRange(f.occurred_at, from, to)),
+    [costFuelings.data, from, to],
   );
   const cashBase = useMemo(
     () => summarizeRecordedCosts(periodDeliveries, periodExpenses, periodMaint, periodFuelings),
@@ -226,8 +230,16 @@ function Dashboard() {
     operationTime: todayTime,
   });
 
-  const costsLoading = fuelings.isPending || expenses.isPending || maintenances.isPending;
-  const costsUnavailable = fuelings.isError || expenses.isError || maintenances.isError;
+  const costsLoading =
+    costFuelings.isPending || costExpenses.isPending || costMaintenances.isPending;
+  const costsUnavailable = costFuelings.isError || costExpenses.isError || costMaintenances.isError;
+  const refreshingCosts =
+    costFuelings.isFetching || costExpenses.isFetching || costMaintenances.isFetching;
+  const refreshCosts = () => {
+    void costFuelings.refetch();
+    void costExpenses.refetch();
+    void costMaintenances.refetch();
+  };
   return (
     <AppShell
       title="Dashboard"
@@ -238,6 +250,7 @@ function Dashboard() {
             <Button
               key={r.key}
               size="sm"
+              aria-pressed={range.key === r.key}
               variant={range.key === r.key ? "default" : "ghost"}
               className="min-h-11 px-3 text-xs"
               onClick={() => setRange(r)}
@@ -248,16 +261,14 @@ function Dashboard() {
         </div>
       }
     >
-      {(fuelings.isError || expenses.isError || maintenances.isError || time.isError) && (
+      {(costsUnavailable || time.isError) && (
         <div role="alert" className="mb-4 rounded-lg border border-destructive/30 p-3 text-sm">
           Alguns dados de custos ou jornada não puderam ser carregados.{" "}
           <Button
             variant="outline"
             className="min-h-11"
             onClick={() => {
-              void fuelings.refetch();
-              void expenses.refetch();
-              void maintenances.refetch();
+              refreshCosts();
               time.retry();
             }}
           >
@@ -294,10 +305,22 @@ function Dashboard() {
               ? "Buscando abastecimentos, despesas e manutenções…"
               : costsUnavailable
                 ? "Total indisponível. Use Atualizar dados para tentar novamente."
-                : `${range.label}: abastecimentos ${brl(cash.fuelCost)} · despesas e manutenção ${brl(cash.otherCost + cash.maintenanceCost)}`
+                : `${range.label}: abastecimentos ${brl(cash.fuelCost)} · despesas ${brl(cash.otherCost)} · manutenção ${brl(cash.maintenanceCost)}`
           }
           tone="destructive"
-          icon={<Fuel className="size-4" />}
+          icon={
+            <Button
+              variant="ghost"
+              size="icon"
+              className="min-h-11 min-w-11"
+              aria-label="Atualizar custos registrados"
+              title="Atualizar custos registrados"
+              disabled={refreshingCosts}
+              onClick={refreshCosts}
+            >
+              <RefreshCw className={refreshingCosts ? "size-4 animate-spin" : "size-4"} />
+            </Button>
+          }
         />
         <StatCard
           label="Quilometragem"
@@ -394,12 +417,12 @@ function Dashboard() {
         </SectionCard>
 
         <Suspense fallback={null}>
-        <AppComparison
-          deliveries={periodDeliveries}
-          costPerKm={operationalCpk}
-          periodLabel={range.label}
-          time={{ from, to, journeys: time.records, now: time.now }}
-        />
+          <AppComparison
+            deliveries={periodDeliveries}
+            costPerKm={operationalCpk}
+            periodLabel={range.label}
+            time={{ from, to, journeys: time.records, now: time.now }}
+          />
         </Suspense>
       </div>
 

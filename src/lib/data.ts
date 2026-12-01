@@ -179,7 +179,9 @@ function useList<T>(
   select = "*",
   live = false,
 ) {
-  const scope = range ? listScope(range, orderCol) : undefined;
+  const scope = range
+    ? listScope(range, orderCol, table === "expenses" || table === "maintenances")
+    : undefined;
   const { user } = useAuth();
   const userId = user?.id;
   const queryClient = useQueryClient();
@@ -212,7 +214,7 @@ function useList<T>(
       }, signal);
     },
     staleTime: table === "apps" || table === "goals" ? 1000 * 60 * 5 : 1000 * 60,
-    // Live time counters must recover missed realtime delivery completions.
+    // Live indicators recover missed realtime changes while the screen is visible.
     refetchInterval: live ? 30_000 : false,
     refetchIntervalInBackground: false,
     refetchOnMount: live ? "always" : true,
@@ -234,10 +236,12 @@ export const useDeliveryMetrics = (range: ListRange) =>
     range,
     "id,app_name,earnings,tip,distance_km,occurred_at,status",
   );
-export const useFuelings = () => useList<Fueling>("fuelings", "fuelings", "occurred_at");
-export const useMaintenances = () =>
-  useList<Maintenance>("maintenances", "maintenances", "performed_at");
-export const useExpenses = () => useList<Expense>("expenses", "expenses", "occurred_at");
+export const useFuelings = (range?: ListRange, live = false) =>
+  useList<Fueling>("fuelings", "fuelings", "occurred_at", range, "*", live);
+export const useMaintenances = (range?: ListRange, live = false) =>
+  useList<Maintenance>("maintenances", "maintenances", "performed_at", range, "*", live);
+export const useExpenses = (range?: ListRange, live = false) =>
+  useList<Expense>("expenses", "expenses", "occurred_at", range, "*", live);
 export const useAppChallenges = () =>
   useList<AppChallenge>("app_challenges", "app_challenges", "starts_at");
 

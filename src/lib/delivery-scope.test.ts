@@ -33,7 +33,10 @@ test("weekly delivery scopes exclude the preceding Sunday and following Monday",
     day,
     occurred_at: new Date(2026, 10, day, 12).toISOString(),
   }));
-  assert.deepEqual(records.filter((row) => matchesScope(row, scope)).map((row) => row.day), [16, 18, 22]);
+  assert.deepEqual(
+    records.filter((row) => matchesScope(row, scope)).map((row) => row.day),
+    [16, 18, 22],
+  );
 });
 
 test("database date filters preserve cross-midnight delivery and journey intervals", () => {
@@ -111,4 +114,18 @@ test("scoped inserts do not fabricate a partial all-history cache and preserve o
   assert.equal(client.getQueryData<{ pages: { total: number }[] }>(key)!.pages[0]!.total, 31);
   assert.equal(client.getQueryData(["deliveries"]), undefined);
   client.clear();
+});
+
+test("cost date columns use civil dates while fueling timestamps retain exact bounds", () => {
+  const from = new Date(2026, 10, 30, 0, 0, 0);
+  const to = new Date(2026, 11, 6, 23, 59, 59, 999);
+  const expense = listScope({ from, to }, "occurred_at", true);
+  const maintenance = listScope({ from, to }, "performed_at", true);
+  assert.equal(expense.from, "2026-11-30");
+  assert.equal(expense.to, "2026-12-06");
+  assert.equal(maintenance.from, expense.from);
+  assert.equal(maintenance.to, expense.to);
+  const fuel = listScope({ from, to });
+  assert.equal(fuel.from, from.toISOString());
+  assert.equal(fuel.to, to.toISOString());
 });
