@@ -9,7 +9,7 @@ import { GpsRouteMap } from "./GpsRouteMap";
 import { EmptyState, SectionCard } from "./ui-kit";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
-import { useJourneys } from "@/lib/data";
+import { useOperationTime, type OperationDeliverySource } from "@/lib/use-operation-time";
 import { dateLabel, dateTimeLabel, minutesLabel, num } from "@/lib/format";
 import { useTripTracker } from "@/lib/trip-tracker";
 import {
@@ -26,11 +26,13 @@ export const FinanceJourney = memo(function FinanceJourney({
   to,
   lastOdometer,
   onOdometer,
+  deliveries,
 }: {
   from: Date;
   to: Date;
   lastOdometer: number | null;
   onOdometer: (value: string) => void;
+  deliveries: OperationDeliverySource;
 }) {
   const hydrated = useHydrated();
   const gpsEndpoint = hydrated ? `${window.location.origin}/api/public/gps` : "/api/public/gps";
@@ -51,7 +53,8 @@ export const FinanceJourney = memo(function FinanceJourney({
     pause,
     resume,
   } = useTripTracker();
-  const journeys = useJourneys({ from, to, overlap: true });
+  const time = useOperationTime(from, to, { deliveries });
+  const journeys = time.journeys;
   const fromTime = from.getTime();
   const toTime = to.getTime();
   const journeyHistory = useMemo(
@@ -195,7 +198,7 @@ export const FinanceJourney = memo(function FinanceJourney({
         </p>
       </SectionCard>
 
-      <OperationTimeStats from={from} to={to} />
+      <OperationTimeStats from={from} to={to} time={time} />
       <SectionCard className="mt-4" title="Histórico de jornadas">
         {journeys.isError ? (
           <p className="text-sm text-destructive">Não foi possível carregar as jornadas.</p>

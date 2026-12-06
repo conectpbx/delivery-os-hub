@@ -4,16 +4,21 @@ import { brl, dateTimeLabel, downloadCsv } from "@/lib/format";
 import { EmptyState, SectionCard } from "./ui-kit";
 import { Button } from "./ui/button";
 
-export function BonusIncome({
-  from,
-  to,
-  deliveryRevenue,
-}: {
-  from: Date;
-  to: Date;
-  deliveryRevenue: number;
-}) {
+type BonusProps = { from: Date; to: Date; deliveryRevenue: number };
+type BonusQuery = ReturnType<typeof useAppChallenges>;
+
+export function BonusIncome(props: BonusProps & { query?: BonusQuery }) {
+  return props.query ? (
+    <BonusContent {...props} query={props.query} />
+  ) : (
+    <LoadBonusIncome {...props} />
+  );
+}
+function LoadBonusIncome(props: BonusProps) {
   const query = useAppChallenges();
+  return <BonusContent {...props} query={query} />;
+}
+function BonusContent({ from, to, deliveryRevenue, query }: BonusProps & { query: BonusQuery }) {
   const rows = receivedBonuses(query.data ?? [], from, to);
   const bonus = rows.reduce((n, r) => n + Number(r.reward), 0);
   return (

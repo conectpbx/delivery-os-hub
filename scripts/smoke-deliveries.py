@@ -3,6 +3,7 @@ Requires Python Playwright and Chromium; the local Vite server defaults to :3005
 No real login, production database, map provider or AI service is contacted.
 """
 import base64
+from collections import Counter
 import json
 import os
 import re
@@ -172,16 +173,19 @@ with sync_playwright() as p:
     context = browser.new_context(viewport={"width": 390, "height": 844}, timezone_id="America/Sao_Paulo", locale="pt-BR", permissions=["geolocation"], geolocation={"latitude": -23.55, "longitude": -46.63})
     context.route("**/*", handle)
     context.route_web_socket("**/*", lambda socket: socket.connect_to_server() if urlparse(socket.url).hostname in ("127.0.0.1", "localhost") else None)
-    context.add_init_script("localStorage.setItem(" + json.dumps("sb-" + HOST.split(".")[0] + "-auth-token") + "," + json.dumps(json.dumps(SESSION)) + ");")
+    def add_app_init_script(code):
+        origin = urlparse(BASE).scheme + "://" + urlparse(BASE).netloc
+        context.add_init_script("if (location.origin === " + json.dumps(origin) + ") {" + code + "}")
+    add_app_init_script("localStorage.setItem(" + json.dumps("sb-" + HOST.split(".")[0] + "-auth-token") + "," + json.dumps(json.dumps(SESSION)) + ");")
     if os.environ.get("SMOKE_INVALID_DRAFT"):
-        context.add_init_script("localStorage.setItem(" + json.dumps("delivery-os-draft:" + USER_ID + ":entregas.stops") + ", 'null');")
+        add_app_init_script("localStorage.setItem(" + json.dumps("delivery-os-draft:" + USER_ID + ":entregas.stops") + ", 'null');")
     if os.environ.get("SMOKE_INITIAL_MODE") == "full":
-        context.add_init_script("localStorage.setItem(" + json.dumps("delivery-os-draft:" + USER_ID + ":entregas.entry-mode") + ", '\"full\"');")
+        add_app_init_script("localStorage.setItem(" + json.dumps("delivery-os-draft:" + USER_ID + ":entregas.entry-mode") + ", '\"full\"');")
     if os.environ.get("SMOKE_INDEPENDENT_ROUTES"):
         legacy = {"id": rows[44]["id"], "stops": [{"id": "legacy-stop", "kind": "entrega", "address": "Destino antigo preservado", "lat": None, "lng": None}]}
-        context.add_init_script("if (!sessionStorage.getItem('seeded-route-draft')) { localStorage.setItem(" + json.dumps("delivery-os-draft:" + USER_ID + ":entregas.finishing") + "," + json.dumps(json.dumps(legacy)) + "); sessionStorage.setItem('seeded-route-draft', '1'); }")
+        add_app_init_script("if (!sessionStorage.getItem('seeded-route-draft')) { localStorage.setItem(" + json.dumps("delivery-os-draft:" + USER_ID + ":entregas.finishing") + "," + json.dumps(json.dumps(legacy)) + "); sessionStorage.setItem('seeded-route-draft', '1'); }")
     if os.environ.get("SMOKE_PWA_NAVIGATION"):
-        context.add_init_script("sessionStorage.setItem('fixture-document-boots', String(Number(sessionStorage.getItem('fixture-document-boots') || 0) + 1));")
+        add_app_init_script("sessionStorage.setItem('fixture-document-boots', String(Number(sessionStorage.getItem('fixture-document-boots') || 0) + 1));")
     page = context.new_page()
     if os.environ.get("SMOKE_OPERATION_REFRESH") or os.environ.get("SMOKE_COST_REFRESH"):
         page.clock.install()
@@ -189,6 +193,10 @@ with sync_playwright() as p:
     page.on("pageerror", lambda error: failures.append(str(error)))
     if os.environ.get("SMOKE_MODULES_ONLY"):
         for route_name in os.environ.get("SMOKE_MODULE_NAMES", "dashboard,entregas,financeiro,manutencao,metas,scanner,relatorios").split(","):
+            if os.environ.get("SMOKE_SYSTEM_REVIEW"):
+                page.goto("about:blank")
+                page.wait_for_timeout(100)
+            request_start = len(requests)
             page.goto(BASE + "/" + route_name, wait_until="domcontentloaded", timeout=30000)
             expect(page.locator("main")).to_be_visible(timeout=20000)
             expect(page.get_by_text("This page didn't load", exact=True)).to_have_count(0)
@@ -318,6 +326,19 @@ with sync_playwright() as p:
                 expect(page.get_by_role("tab", name="Planejamento", exact=True)).to_have_attribute("aria-selected", "true")
                 page.get_by_role("tab", name="Resumo", exact=True).click()
                 print("Goals: tabs, draft preservation, edit focus, keyboard navigation and responsive layouts passed", flush=True)
+            if os.environ.get("SMOKE_SYSTEM_REVIEW"):
+                page.wait_for_timeout(800)
+                read_rpcs = ("/rpc/get_my_system_access", "/rpc/is_super_admin", "/rpc/list_my_gps_devices", "/rpc/reconcile_app_challenges")
+                counts = Counter((path, json.dumps(query, sort_keys=True)) for method,path,query in requests[request_start:] if (method == "GET" and "/rest/v1/" in path) or (method == "POST" and path.endswith(read_rpcs)))
+                duplicates = {key: value for key, value in counts.items() if value > 1}
+                assert not duplicates, f"{route_name}: duplicate initial data requests: {duplicates}"
+                if route_name == "financeiro":
+                    delivery_reads = [(path,query) for method,path,query in requests[request_start:] if method == "GET" and path.endswith("/deliveries")]
+                    assert len(delivery_reads) <= 1, "finance totals and operation time must share one overlapping-delivery query; a fresh restored cache may need no initial read"
+                if route_name == "dashboard":
+                    expect(page.get_by_text("Tempo fora das entregas", exact=True)).to_have_count(1)
+                expect(page.locator("main#app-main")).to_be_visible()
+                print(f"Data audit {route_name}: {sum(counts.values())} reads, no identical initial requests", flush=True)
             for width in [320, 768, 1440]:
                 page.set_viewport_size({"width": width, "height": 900})
                 page.wait_for_timeout(100)
@@ -325,6 +346,15 @@ with sync_playwright() as p:
                     print("Overflow:", page.evaluate("Array.from(document.querySelectorAll('main *')).filter(el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.right > innerWidth + 1; }).slice(0,15).map(el => ({tag:el.tagName, cls:el.className, text:el.textContent.slice(0,60), right:el.getBoundingClientRect().right}))"), flush=True)
                     page.screenshot(path=f"/tmp/review-overflow-{route_name}-{width}.png")
                     raise AssertionError(f"{route_name}: horizontal overflow at {width}px")
+            if os.environ.get("SMOKE_SYSTEM_REVIEW"):
+                page.set_viewport_size({"width": 320, "height": 740})
+                menu = page.get_by_role("button", name="Abrir menu", exact=True)
+                menu.click()
+                expect(menu).to_have_attribute("aria-expanded", "true")
+                expect(page.get_by_role("navigation", name="Todos os módulos", exact=True)).to_be_visible()
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{route_name}: mobile menu overflow"
+                menu.click()
+                expect(menu).to_have_attribute("aria-expanded", "false")
             page.screenshot(path=f"/tmp/review-{route_name}.png", full_page=False)
             print(f"Module {route_name}: opened, layouts 320/768/1440 passed", flush=True)
         if os.environ.get("SMOKE_DASHBOARD_CARDS"):
@@ -336,11 +366,12 @@ with sync_playwright() as p:
         page.goto(BASE + "/financeiro", wait_until="domcontentloaded")
         expect(page.get_by_role("button", name="Tudo", exact=True)).to_be_visible(timeout=20000)
         page.get_by_role("button", name="Tudo", exact=True).click()
+        page.locator("summary").filter(has_text="Ajustar datas").click()
         assert page.get_by_label("Início", exact=True).input_value() < "2020-01-01"
-        page.get_by_label("Início", exact=True).fill("2026-12-01")
-        expect(page.get_by_label("Fim", exact=True)).to_have_value("2026-12-01")
-        page.get_by_label("Fim", exact=True).fill("2026-10-01")
-        expect(page.get_by_label("Início", exact=True)).to_have_value("2026-10-01")
+        page.get_by_label("Início", exact=True).fill((now + timedelta(days=5)).strftime("%Y-%m-%d"))
+        expect(page.get_by_label("Fim", exact=True)).to_have_value((now + timedelta(days=5)).strftime("%Y-%m-%d"))
+        page.get_by_label("Fim", exact=True).fill((now - timedelta(days=40)).strftime("%Y-%m-%d"))
+        expect(page.get_by_label("Início", exact=True)).to_have_value((now - timedelta(days=40)).strftime("%Y-%m-%d"))
         page.goto(BASE + "/manutencao", wait_until="domcontentloaded")
         expect(page.get_by_label("Custo (R$)", exact=True)).to_be_visible(timeout=20000)
         page.get_by_label("Custo (R$)", exact=True).fill("125,50")

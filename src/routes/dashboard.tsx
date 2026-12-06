@@ -243,16 +243,16 @@ function Dashboard() {
   return (
     <AppShell
       title="Dashboard"
-      subtitle={`Custo estimado de ${brl(cpk)}/km · meta diária ${brl(dailyGoal)}${dailyGoalPlan.isAdjusted ? " (ajustada)" : ""}`}
+      subtitle="Seu desempenho no período selecionado"
       actions={
-        <div className="flex flex-wrap gap-1 rounded-lg bg-muted p-1">
+        <div className="flex w-full min-w-0 gap-1 overflow-x-auto rounded-lg bg-muted p-1">
           {RANGES.map((r) => (
             <Button
               key={r.key}
               size="sm"
               aria-pressed={range.key === r.key}
               variant={range.key === r.key ? "default" : "ghost"}
-              className="min-h-11 px-3 text-xs"
+              className="min-h-11 shrink-0 px-3 text-xs"
               onClick={() => setRange(r)}
             >
               {r.label}
@@ -378,7 +378,12 @@ function Dashboard() {
         />
       </div>
 
-      <BonusIncome from={from} to={to} deliveryRevenue={summaryBase.revenue} />
+      <details className="surface-card mt-4 min-w-0 p-4">
+        <summary className="min-h-11 cursor-pointer text-sm font-medium">
+          Detalhar receita e bonificações
+        </summary>
+        <BonusIncome query={challenges} from={from} to={to} deliveryRevenue={summaryBase.revenue} />
+      </details>
       <AppPerformance
         bonuses={challenges.data ?? []}
         deliveries={periodDeliveries}
@@ -387,7 +392,13 @@ function Dashboard() {
         time={{ from: from, to, journeys: time.records, now: time.now }}
       />
 
-      <OperationTimeStats from={from} to={to} time={time} />
+      <SectionCard
+        className="mt-4"
+        title="Tempo de operação"
+        description="Jornada, entregas e pausas no período selecionado"
+      >
+        <OperationTimeStats from={from} to={to} time={time} hideUnassigned />
+      </SectionCard>
       <div className="mt-4">
         <SmartAlerts alerts={smartAlerts} />
       </div>

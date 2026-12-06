@@ -23,15 +23,20 @@ export function StatCard({
   }[tone];
 
   return (
-    <div className="surface-card min-w-0 p-4">
-      <div className="flex items-center justify-between gap-2">
-        <p className="min-w-0 break-words text-xs font-medium uppercase tracking-wide text-muted-foreground">
-          {label}
-        </p>
-        {icon ? <span className="shrink-0 text-muted-foreground">{icon}</span> : null}
+    <div className="surface-card min-w-0 p-3 sm:p-4">
+      <div className={cn("relative min-h-6", icon && "pr-8")}>
+        <p className="min-w-0 text-xs font-medium text-muted-foreground">{label}</p>
+        {icon ? (
+          <span className="absolute -right-1 -top-1 grid size-7 place-items-center text-muted-foreground">
+            {icon}
+          </span>
+        ) : null}
       </div>
       <p
-        className={cn("mt-2 break-words text-lg font-semibold tabular-nums sm:text-2xl", toneClass)}
+        className={cn(
+          "mt-2 break-words text-lg font-semibold leading-tight tabular-nums sm:text-2xl",
+          toneClass,
+        )}
       >
         {value}
       </p>

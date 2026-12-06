@@ -615,6 +615,7 @@ function Relatorios() {
           className="report-details data-[state=inactive]:hidden print:block"
         >
           <BonusIncome
+            query={challenges}
             from={period.fromDate}
             to={period.toDate}
             deliveryRevenue={totalBase.revenue}

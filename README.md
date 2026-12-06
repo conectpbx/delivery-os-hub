@@ -618,3 +618,25 @@ Teste com dados simulados: R$ 151,75 iniciais, alteração das três categorias 
 ```sh
 SMOKE_BASE_URL=http://127.0.0.1:3100 SMOKE_MODULES_ONLY=1 SMOKE_MODULE_NAMES=dashboard SMOKE_DASHBOARD_CARDS=1 SMOKE_COST_REFRESH=1 python scripts/smoke-deliveries.py
 ```
+
+### Consultas compartilhadas e organização dos módulos
+
+A revisão mantém os escopos necessários a cada indicador: histórico para médias/reservas/exportações, custos do período para caixa e rotas sobrepostas para tempos de operação. O cache do React Query continua compartilhando chaves equivalentes.
+
+- Leituras simultâneas de `active_work_journeys` usam uma única requisição por conta, compartilhada entre o rastreador e os indicadores. Cancelar um observador não cancela os demais. Comandos de jornada invalidam a leitura pendente antes/depois da gravação, e leituras concluídas não viram um cache adicional de snapshots.
+- Os indicadores de operação compartilham um relógio e uma leitura do rascunho local por conta. As leituras visuais param na aba oculta e os listeners/timers são removidos quando o último consumidor sai.
+- Financeiro reutiliza a consulta de entregas com sobreposição tanto nos totais quanto nos tempos e usa o mesmo resultado de jornadas no histórico. A referência passada ao painel de jornada é estável durante a digitação.
+- Composição de receita recebe a consulta de bonificações da tela em Dashboard, Financeiro e Relatórios.
+- A chave GPS normaliza listas vazias, ordenadas e sem duplicatas para impedir outra consulta quando a lista muda de `undefined` para `[]` ou apenas muda de ordem.
+
+No layout, os sete módulos usam cards mais compactos e legíveis, navegação com áreas de toque e estados acessíveis, link para pular ao conteúdo e menu móvel com rolagem. Filtros de período permitem rolagem horizontal nas telas pequenas e exibem datas editáveis em uma seção expansível. Dashboard apresenta uma única vez o tempo fora das entregas, agrupa os demais tempos e mantém a composição da receita em detalhes. Manutenção usa resumo em duas colunas no celular; Scanner organiza envio e conferência em duas etapas.
+
+Auditoria local em Chromium, com todas as chamadas externas interceptadas e dados simulados:
+
+```sh
+npm run build
+PORT=3112 HOST=0.0.0.0 node .output/server/index.mjs
+SMOKE_BASE_URL=http://127.0.0.1:3112 SMOKE_MODULES_ONLY=1 SMOKE_SYSTEM_REVIEW=1 python scripts/smoke-deliveries.py
+```
+
+O cenário abre separadamente Dashboard, Entregas, Financeiro, Manutenção, Metas, Scanner e Relatórios; verifica ausência de leituras iniciais idênticas (REST e RPCs de leitura listadas no script), o reaproveitamento da consulta de entregas do Financeiro, a apresentação única do tempo fora das entregas e o layout/menu em 320/768/1440 px. Atualizações periódicas, paginação, períodos distintos e ações de gravação mantêm suas próprias requisições. Os resultados descrevem esse cenário controlado, sem medir o tráfego de uma conta de produção.

@@ -70,7 +70,25 @@ function Financeiro() {
   const fuelings = useFuelings();
   const expenses = useExpenses();
   const challenges = useAppChallenges();
-  const deliveries = useDeliveries({ from: period.fromDate, to: period.toDate });
+  const deliveries = useDeliveries(
+    { from: period.fromDate, to: period.toDate, overlap: true },
+    period.toDate.getTime() >= Date.now(),
+  );
+  const {
+    data: operationRows,
+    isPending: operationPending,
+    isError: operationError,
+    refetch: refreshDeliveries,
+  } = deliveries;
+  const operationDeliveries = useMemo(
+    () => ({
+      data: operationRows,
+      isPending: operationPending,
+      isError: operationError,
+      refetch: refreshDeliveries,
+    }),
+    [operationRows, operationPending, operationError, refreshDeliveries],
+  );
   const maintenances = useMaintenances();
   const profile = useProfile();
   const saveProfile = useUpsertProfile();
@@ -212,7 +230,7 @@ function Financeiro() {
   return (
     <AppShell
       title="Financeiro"
-      subtitle={`Abastecimento, despesas e lucro real · ${period.label}`}
+      subtitle="Abastecimento, despesas e lucro real"
       actions={<PeriodFilter selection={period} />}
     >
       <PeriodSummary selection={period} />
@@ -553,6 +571,7 @@ function Financeiro() {
               Receita e bonificações · ver composição
             </summary>
             <BonusIncome
+              query={challenges}
               from={period.fromDate}
               to={period.toDate}
               deliveryRevenue={cashBase.revenue}
@@ -563,6 +582,7 @@ function Financeiro() {
           <FinanceJourney
             from={period.fromDate}
             to={period.toDate}
+            deliveries={operationDeliveries}
             lastOdometer={lastOdometer}
             onOdometer={fillOdometer}
           />

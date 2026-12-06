@@ -41,8 +41,11 @@ export function useGpsDevices() {
 }
 
 export function useGpsDeviceState(tracking = false, tokenId?: string, activeTokenIds?: string[]) {
+  // Undefined/empty lists produce the same request. Sort/dedupe sets so device
+  // order changes cannot trigger another identical read.
+  const tokenIds = activeTokenIds?.length ? [...new Set(activeTokenIds)].sort() : null;
   return useQuery({
-    queryKey: ["gps-device-state", tokenId ?? "latest", activeTokenIds ?? null],
+    queryKey: ["gps-device-state", tokenId ?? "latest", tokenIds],
     queryFn: async () => {
       let query = supabase
         .from("gps_device_state")
@@ -50,7 +53,7 @@ export function useGpsDeviceState(tracking = false, tokenId?: string, activeToke
           "token_id,source,latitude,longitude,accuracy_m,speed_kmh,trip_km,total_km,captured_at,sent_at,received_at",
         );
       if (tokenId) query = query.eq("token_id", tokenId);
-      if (activeTokenIds?.length) query = query.in("token_id", activeTokenIds);
+      if (tokenIds) query = query.in("token_id", tokenIds);
       const { data, error } = await query
         .order("updated_at", { ascending: false })
         .limit(1)

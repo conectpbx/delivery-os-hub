@@ -98,7 +98,7 @@ function Scanner() {
     <AppShell title="Scanner IA" subtitle="Leitura automática de cupons de abastecimento">
       <div className="grid gap-4 lg:grid-cols-2">
         <SectionCard
-          title="Enviar cupom"
+          title="1. Enviar cupom"
           description="Você escolhe a imagem e só depois confirma o envio para a IA"
         >
           <input
@@ -183,7 +183,7 @@ function Scanner() {
           ) : null}
         </SectionCard>
 
-        <SectionCard title="Dados extraídos" description="Confira e salve no financeiro">
+        <SectionCard title="2. Conferir e salvar" description="Confira e salve no financeiro">
           {result ? (
             <form
               className="space-y-3"

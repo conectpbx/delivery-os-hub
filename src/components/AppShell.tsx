@@ -87,9 +87,15 @@ export function AppShell({
 
   return (
     <div className="min-h-screen bg-background">
+      <a
+        href="#app-main"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-primary focus:p-3 focus:text-primary-foreground"
+      >
+        Ir para o conteúdo
+      </a>
       <aside className="no-print fixed inset-y-0 left-0 z-40 hidden w-60 flex-col border-r border-sidebar-border bg-sidebar px-3 py-5 lg:flex">
         <Brand />
-        <nav className="mt-6 flex flex-1 flex-col gap-1">
+        <nav aria-label="Navegação principal" className="mt-6 flex flex-1 flex-col gap-1">
           {visibleNav.map((item) => (
             <NavItem key={item.to} {...item} active={pathname === item.to} />
           ))}
@@ -123,22 +129,30 @@ export function AppShell({
               className="shrink-0 lg:hidden"
               onClick={() => setOpen((v) => !v)}
               aria-label="Abrir menu"
+              aria-expanded={open}
+              aria-controls="app-module-menu"
             >
               <Menu className="size-5" />
             </Button>
             <div className="min-w-0 flex-1">
-              <h1 className="truncate text-base font-semibold tracking-tight sm:text-lg">
+              <h1 className="break-words text-base font-semibold tracking-tight sm:text-lg">
                 {title}
               </h1>
               {subtitle ? (
-                <p className="truncate text-xs text-muted-foreground">{subtitle}</p>
+                <p className="line-clamp-2 text-xs text-muted-foreground" title={subtitle}>
+                  {subtitle}
+                </p>
               ) : null}
             </div>
             <VehicleSettings profile={profile.data} userId={session.user.id} />
           </div>
 
           {open ? (
-            <nav className="grid gap-1 border-t border-border p-3 lg:hidden">
+            <nav
+              id="app-module-menu"
+              aria-label="Todos os módulos"
+              className="grid max-h-[70svh] gap-1 overflow-y-auto border-t border-border p-3 lg:hidden"
+            >
               {visibleNav.map((item) => (
                 <NavItem key={item.to} {...item} active={pathname === item.to} />
               ))}
@@ -163,7 +177,11 @@ export function AppShell({
             </nav>
           ) : null}
         </header>
-        <main className="mx-auto w-full max-w-6xl px-4 pb-24 pt-5 sm:px-6 lg:pb-10">
+        <main
+          id="app-main"
+          tabIndex={-1}
+          className="outline-none mx-auto w-full max-w-6xl px-4 pb-24 pt-5 sm:px-6 lg:pb-10"
+        >
           {allowedActions ? (
             <div className="no-print mb-4 min-w-0 [&>*]:max-w-full">{allowedActions}</div>
           ) : null}
@@ -193,12 +211,16 @@ export function AppShell({
         </main>
       </div>
 
-      <nav className="no-print fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-border bg-background/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden">
+      <nav
+        aria-label="Atalhos dos módulos"
+        className="no-print fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-border bg-background/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden"
+      >
         {visibleNav.slice(0, 5).map(({ to, label, icon: Icon }) => (
           <Link
             key={to}
             to={to}
             preload="intent"
+            aria-current={pathname === to ? "page" : undefined}
             className={cn(
               "flex min-w-0 flex-col items-center gap-1 px-1 py-2 text-[10px] font-medium",
               pathname === to ? "text-primary" : "text-muted-foreground",
@@ -237,8 +259,9 @@ function NavItem({
     <Link
       to={to}
       preload="intent"
+      aria-current={active ? "page" : undefined}
       className={cn(
-        "flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
+        "flex min-h-11 items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
         active
           ? "bg-sidebar-accent text-sidebar-accent-foreground"
           : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground",

@@ -1,3 +1,4 @@
+import { activeJourneyReader } from "./active-journey-read";
 import { journeySyncError } from "./journey-sync-error";
 import { repairLegacyTrip } from "./legacy-trip";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -17,6 +18,7 @@ async function pushRemote(
   action: TripSyncAction,
 ): Promise<TripState> {
   if (typeof navigator !== "undefined" && navigator.onLine === false) throw new Error("offline");
+  activeJourneyReader.invalidate(userId);
   const { data, error } = await remoteDb
     .rpc("sync_active_work_journey", {
       _user_id: userId,
@@ -24,19 +26,14 @@ async function pushRemote(
       _action: action,
     })
     .abortSignal(AbortSignal.timeout(10_000));
+  activeJourneyReader.invalidate(userId);
   if (error) throw error;
   return { ...EMPTY, ...(data as TripState), last: null, synced: true };
 }
 
 async function pullRemote(userId: string): Promise<TripState | null> {
-  const { data, error } = await remoteDb
-    .from("active_work_journeys")
-    .select("state")
-    .eq("user_id", userId)
-    .abortSignal(AbortSignal.timeout(10_000))
-    .maybeSingle();
-  if (error) throw error;
-  return data ? { ...EMPTY, ...(data.state as TripState), last: null, synced: true } : null;
+  const state = await activeJourneyReader.read(userId);
+  return state ? { ...EMPTY, ...state, last: null, synced: true } : null;
 }
 
 import { beginPause, endPause, type JourneyPause } from "./operation-time";

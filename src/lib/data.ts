@@ -1,3 +1,4 @@
+import { activeJourneyReader } from "./active-journey-read";
 import { useAuth, authStore } from "@/hooks/useAuth";
 import {
   listScope,
@@ -178,6 +179,7 @@ function useList<T>(
   range?: ListRange,
   select = "*",
   live = false,
+  enabled = true,
 ) {
   const scope = range
     ? listScope(range, orderCol, table === "expenses" || table === "maintenances")
@@ -187,15 +189,15 @@ function useList<T>(
   const queryClient = useQueryClient();
 
   useEffect(() => {
-    if (!userId) return;
+    if (!userId || !enabled) return;
     return subscribeToTable(table, userId, () => {
       void queryClient.invalidateQueries({ queryKey: [key] });
     });
-  }, [key, queryClient, table, userId]);
+  }, [enabled, key, queryClient, table, userId]);
 
   return useQuery({
     queryKey: scope ? [key, "range", scope, select] : [key],
-    enabled: Boolean(userId),
+    enabled: Boolean(userId) && enabled,
     queryFn: async ({ signal }) => {
       if (table === "app_challenges") {
         const { error } = await db.rpc("reconcile_app_challenges").abortSignal(signal);
@@ -222,8 +224,8 @@ function useList<T>(
   });
 }
 
-export const useDeliveries = (range?: ListRange, live = false) =>
-  useList<Delivery>("deliveries", "deliveries", "occurred_at", range, "*", live);
+export const useDeliveries = (range?: ListRange, live = false, enabled = true) =>
+  useList<Delivery>("deliveries", "deliveries", "occurred_at", range, "*", live, enabled);
 export type DeliveryMetric = Pick<
   Delivery,
   "id" | "app_name" | "earnings" | "tip" | "distance_km" | "occurred_at" | "status"
@@ -475,16 +477,7 @@ export function useActiveWorkJourney(enabled = true) {
   return useQuery({
     queryKey,
     enabled: Boolean(userId) && enabled,
-    queryFn: async ({ signal }) => {
-      const { data, error } = await db
-        .from("active_work_journeys")
-        .select("state")
-        .eq("user_id", userId!)
-        .abortSignal(signal)
-        .maybeSingle();
-      if (error) throw error;
-      return (data?.state as import("./trip-tracker").TripState | null) ?? null;
-    },
+    queryFn: ({ signal }) => activeJourneyReader.read(userId!, signal),
     staleTime: 10_000,
     // Realtime already invalidates on change; polling is only a safety net.
     refetchInterval: 30_000,

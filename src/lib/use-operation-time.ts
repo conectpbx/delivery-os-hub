@@ -1,56 +1,41 @@
 import { operationRecords } from "./operation-records";
-import type { TripState } from "./trip-tracker";
+import { sharedOperationClock, emptyOperationClock } from "./operation-clock";
 // @refresh reset
 // Remount consumers when this hook changes: an older mounted version may have
 // a different hook signature after an editor update.
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { useDeliveries, useJourneys, useActiveWorkJourney } from "./data";
 import { operationTime } from "./operation-time";
 
-export function useOperationTime(from: Date, to: Date) {
+export type OperationDeliverySource = Pick<
+  ReturnType<typeof useDeliveries>,
+  "data" | "isPending" | "isError" | "refetch"
+>;
+const noSubscribe = () => () => {};
+/** A supplied query must cover all deliveries overlapping the requested period. */
+export function useOperationTime(
+  from: Date,
+  to: Date,
+  source?: {
+    deliveries: OperationDeliverySource;
+  },
+) {
   const { user } = useAuth();
   const includeRemote = to.getTime() >= Date.now();
-  const deliveries = useDeliveries({ from, to, overlap: true }, includeRemote);
+  const ownDeliveries = useDeliveries({ from, to, overlap: true }, includeRemote, !source);
+  const deliveries = source?.deliveries ?? ownDeliveries;
   const journeys = useJourneys({ from, to, overlap: true }, includeRemote);
-  const [now, setNow] = useState<Date | null>(null);
-  const [local, setLocal] = useState<{ owner: string | null; snapshot: TripState | null }>({
-    owner: null,
-    snapshot: null,
-  });
-  const active = local.owner === user?.id ? local.snapshot : null;
+  const clock = useMemo(
+    () => (typeof window !== "undefined" && user?.id ? sharedOperationClock(user.id) : null),
+    [user?.id],
+  );
+  const { now, active } = useSyncExternalStore(
+    clock?.subscribe ?? noSubscribe,
+    clock?.getSnapshot ?? emptyOperationClock,
+    emptyOperationClock,
+  );
   const remote = useActiveWorkJourney(includeRemote);
-  useEffect(() => {
-    const setActive = (snapshot: TripState | null) =>
-      setLocal({ owner: user?.id ?? null, snapshot });
-    const update = () => {
-      if (document.visibilityState === "hidden") return;
-      setNow(new Date());
-      if (!user) {
-        setActive(null);
-        return;
-      }
-      try {
-        const raw = JSON.parse(localStorage.getItem(`deliveryos.trip:${user.id}`) ?? "null");
-        setActive(raw?.startedAt && (raw.active || raw.pendingSave) ? (raw as TripState) : null);
-      } catch {
-        setActive(null);
-      }
-    };
-    update();
-    const timer = setInterval(update, 15000);
-    window.addEventListener("deliveryos:trip-changed", update);
-    window.addEventListener("storage", update);
-    window.addEventListener("focus", update);
-    document.addEventListener("visibilitychange", update);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener("deliveryos:trip-changed", update);
-      window.removeEventListener("storage", update);
-      window.removeEventListener("focus", update);
-      document.removeEventListener("visibilitychange", update);
-    };
-  }, [user]);
   const records = useMemo(
     () =>
       operationRecords(
@@ -77,6 +62,7 @@ export function useOperationTime(from: Date, to: Date) {
   return {
     ...computed,
     records,
+    journeys,
     now: now ?? from,
     isPending:
       deliveries.isPending || journeys.isPending || (includeRemote && remote.isPending && !active),

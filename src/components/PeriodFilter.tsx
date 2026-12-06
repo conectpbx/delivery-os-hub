@@ -78,14 +78,19 @@ export function usePeriodSelection(defaultIndex = 0): PeriodSelection {
 
 export function PeriodFilter({ selection }: { selection: PeriodSelection }) {
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <div className="flex flex-wrap gap-1 rounded-lg bg-muted p-1">
+    <div className="flex w-full min-w-0 items-center gap-2">
+      <div
+        role="group"
+        aria-label="Selecionar período"
+        className="flex w-full min-w-0 gap-1 overflow-x-auto rounded-lg bg-muted p-1"
+      >
         {PERIODS.map((p) => (
           <Button
             key={p.key}
             size="sm"
+            aria-pressed={selection.key === p.key}
             variant={selection.key === p.key ? "default" : "ghost"}
-            className="min-h-11 px-3 text-xs"
+            className="min-h-11 shrink-0 px-3 text-xs"
             onClick={() => selection.setPreset(p)}
           >
             {p.label}
@@ -93,8 +98,9 @@ export function PeriodFilter({ selection }: { selection: PeriodSelection }) {
         ))}
         <Button
           size="sm"
+          aria-pressed={selection.key === "custom"}
           variant={selection.key === "custom" ? "default" : "ghost"}
-          className="min-h-11 px-3 text-xs"
+          className="min-h-11 shrink-0 px-3 text-xs"
           onClick={() => selection.setFrom(selection.from)}
         >
           Personalizado
@@ -106,41 +112,36 @@ export function PeriodFilter({ selection }: { selection: PeriodSelection }) {
 
 export function PeriodSummary({ selection }: { selection: PeriodSelection }) {
   return (
-    <div className="surface-card mt-4 flex flex-wrap items-end gap-3 p-3">
-      <div className="flex min-w-0 flex-1 items-center gap-2">
-        <CalendarRange className="size-4 shrink-0 text-primary" />
-        <div className="min-w-0">
-          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-            Período filtrado
-          </p>
-          <p className="truncate text-sm font-semibold">
+    <details open={selection.key === "custom"} className="surface-card mt-3 min-w-0 p-3">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center text-sm font-medium [&::-webkit-details-marker]:hidden">
+        <span className="inline-flex max-w-full flex-wrap items-center gap-2 align-middle">
+          <CalendarRange className="size-4 shrink-0 text-primary" />
+          <span>
             {prettyDate(selection.from)} até {prettyDate(selection.to)}
-            <span className="ml-2 text-xs font-normal text-muted-foreground">
-              ({selection.key === "custom" ? "personalizado" : selection.label})
-            </span>
-          </p>
-        </div>
-      </div>
-      <div className="flex w-full flex-wrap items-end gap-2 sm:w-auto">
-        <label className="min-w-0 flex-1 text-xs text-muted-foreground sm:flex-none">
+          </span>
+          <span className="text-xs font-normal text-muted-foreground">Ajustar datas</span>
+        </span>
+      </summary>
+      <div className="mt-3 flex flex-wrap items-end gap-3 border-t border-border pt-3">
+        <label className="min-w-0 flex-1 text-xs text-muted-foreground">
           Início
           <Input
             type="date"
             value={selection.from}
-            onChange={(e) => selection.setFrom(e.target.value)}
-            className="mt-1 min-h-11 w-full min-w-0 text-base sm:w-[10.5rem]"
+            onChange={(event) => selection.setFrom(event.target.value)}
+            className="mt-1 min-h-11 w-full min-w-0 text-base"
           />
         </label>
-        <label className="min-w-0 flex-1 text-xs text-muted-foreground sm:flex-none">
+        <label className="min-w-0 flex-1 text-xs text-muted-foreground">
           Fim
           <Input
             type="date"
             value={selection.to}
-            onChange={(e) => selection.setTo(e.target.value)}
-            className="mt-1 min-h-11 w-full min-w-0 text-base sm:w-[10.5rem]"
+            onChange={(event) => selection.setTo(event.target.value)}
+            className="mt-1 min-h-11 w-full min-w-0 text-base"
           />
         </label>
       </div>
-    </div>
+    </details>
   );
 }
