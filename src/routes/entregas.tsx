@@ -88,8 +88,42 @@ function recordedStops(stops: Omit<StoredStop, "recorded_at">[]): StoredStop[] {
   const now = Date.now();
   return stops.map((stop, index) => ({
     ...stop,
-    recorded_at: new Date(now + index).toISOString(),
+    recorded_at: new Date(stop.capturedAt ?? now + index).toISOString(),
   }));
+}
+
+/**
+ * Métricas calculadas automaticamente a partir dos pontos capturados —
+ * o usuário não precisa digitar distância, duração nem tempo parado.
+ * - duração: primeira → última parada (relógio do dispositivo);
+ * - tempo parado: soma dos intervalos entre paradas que excedem o deslocamento estimado;
+ * - distância: prioriza o valor já preenchido pelo cálculo de rota (GPS/geocoding).
+ */
+function autoMetrics(
+  pts: Stop[],
+  route?: { distanceKm: number; durationMin: number } | null,
+): { distance_km: string; duration_min: string; idle_min: string } {
+  const timed = pts
+    .filter((s) => s.capturedAt != null)
+    .sort((a, b) => a.capturedAt! - b.capturedAt!);
+  let durationMin = route ? Math.round(route.durationMin) : 0;
+  let idleMin = 0;
+  if (timed.length >= 2) {
+    const span = (timed[timed.length - 1].capturedAt! - timed[0].capturedAt!) / 60000;
+    if (span > 0 && (!route || span >= route.durationMin)) durationMin = Math.round(span);
+    for (let i = 1; i < timed.length; i++) {
+      const gap = (timed[i].capturedAt! - timed[i - 1].capturedAt!) / 60000;
+      // Deslocamento rodoviário médio ~24 km/h p/ estimar quanto do intervalo é viagem vs. espera.
+      const travel = route ? (route.distanceKm / Math.max(route.durationMin, 1)) * gap : 0;
+      idleMin += Math.max(0, gap - Math.max(travel, 2));
+    }
+    idleMin = Math.round(idleMin);
+  }
+  return {
+    distance_km: route ? String(route.distanceKm) : "",
+    duration_min: durationMin ? String(durationMin) : "",
+    idle_min: idleMin ? String(idleMin) : "",
+  };
 }
 
 /** Mantém registros antigos visíveis mesmo quando foram salvos antes do histórico de paradas. */
@@ -184,8 +218,6 @@ function Entregas() {
     earnings: string;
     fee_percent: string;
     tip: string;
-    distance_km: string;
-    duration_min: string;
     payment_method: PaymentMethod;
   };
   const newQuickRow = (): QuickRow => ({
@@ -194,8 +226,6 @@ function Entregas() {
     earnings: "",
     fee_percent: "",
     tip: "",
-    distance_km: "",
-    duration_min: "",
     payment_method: "credito",
   });
   const [quickOpen, setQuickOpen] = useState(false);
@@ -212,9 +242,6 @@ function Entregas() {
     fee_amount: "",
     tip: "",
     payment_method: "credito" as PaymentMethod,
-    distance_km: "",
-    duration_min: "",
-    idle_min: "",
   });
 
   useEffect(() => setMounted(true), []);
@@ -268,7 +295,7 @@ function Entregas() {
     try {
       const { lat, lng, accuracy: gpsAccuracy } = await getCurrentPosition();
       setAccuracy(gpsAccuracy);
-      patchStop(stopId, { lat, lng });
+      patchStop(stopId, { lat, lng, capturedAt: Date.now() });
 
       try {
         const place = await reverseGeocodeAddress(lat, lng);
@@ -302,7 +329,13 @@ function Entregas() {
     const filled = recordedStops(
       list2
         .filter((s) => s.address.trim() || (s.lat != null && s.lng != null))
-        .map((s) => ({ kind: s.kind, address: s.address.trim(), lat: s.lat, lng: s.lng })),
+        .map((s) => ({
+          kind: s.kind,
+          address: s.address.trim(),
+          lat: s.lat,
+          lng: s.lng,
+          capturedAt: s.capturedAt,
+        })),
     );
     if (!filled.length) return false;
     await updateDelivery.mutateAsync({
@@ -316,7 +349,7 @@ function Entregas() {
     setFinishGeo(stopId);
     try {
       const { lat, lng } = await getCurrentPosition();
-      patchFinishStop(stopId, { lat, lng });
+      patchFinishStop(stopId, { lat, lng, capturedAt: Date.now() });
       try {
         const place = await reverseGeocodeAddress(lat, lng);
         patchFinishStop(stopId, {
@@ -404,12 +437,8 @@ function Entregas() {
         return;
       }
       setRoute(result);
-      // Preenche a distância/tempo automaticamente — não depende mais de tocar em "Aplicar".
-      setForm((f) => ({
-        ...f,
-        distance_km: String(result.distanceKm),
-        duration_min: String(result.durationMin),
-      }));
+      // Distância/tempo agora são métricas automáticas (payload usa `route` + relógio dos pontos)
+      // — não é mais preciso gravá-los no formulário.
       if (result.approximate) {
         toast.message(
           `Distância aproximada (linha reta): ${num(result.distanceKm)} km · rota por ruas indisponível agora`,
@@ -426,12 +455,7 @@ function Entregas() {
 
   function applyRoute() {
     if (!route) return;
-    setForm((f) => ({
-      ...f,
-      distance_km: String(route.distanceKm),
-      duration_min: String(route.durationMin),
-    }));
-    toast.success("Distância e tempo aplicados");
+    toast.success(`Rota aplicada: ${num(route.distanceKm)} km · ${minutesLabel(route.durationMin)}`);
   }
 
   // Recalcula a rota sozinho sempre que dois ou mais pontos têm coordenadas —
@@ -454,12 +478,7 @@ function Entregas() {
   function applyLeg(index: number) {
     const leg = route?.legs[index];
     if (!leg) return;
-    setForm((f) => ({
-      ...f,
-      distance_km: String(leg.distanceKm),
-      duration_min: String(leg.durationMin),
-    }));
-    toast.success(`Trecho ${index + 1} aplicado no formulário`);
+    toast.success(`Trecho ${index + 1}: ${num(leg.distanceKm)} km · ${minutesLabel(leg.durationMin)}`);
   }
 
   /** Monta o payload de uma corrida a partir do formulário + pontos atuais. */
@@ -467,6 +486,8 @@ function Entregas() {
     const filled = stops.filter((s) => s.address.trim() || (s.lat != null && s.lng != null));
     const first = filled[0];
     const last = finalized ? filled[filled.length - 1] : null;
+    // Distância, duração e tempo parado são preenchidos automaticamente (GPS/rotas + relógio).
+    const auto = autoMetrics(filled, route);
     return {
       app_name: form.app_name,
       gross_earnings: gross,
@@ -474,9 +495,9 @@ function Entregas() {
       earnings: Number(net.toFixed(2)),
       tip: dec(form.tip),
       payment_method: form.payment_method ?? "credito",
-      distance_km: dec(form.distance_km),
-      duration_min: Math.round(dec(form.duration_min)),
-      idle_min: Math.round(dec(form.idle_min)),
+      distance_km: dec(auto.distance_km),
+      duration_min: Math.round(dec(auto.duration_min)),
+      idle_min: Math.round(dec(auto.idle_min)),
       pickup_address: first?.address || null,
       dropoff_address: finalized ? last?.address || null : null,
       lat: first?.lat ?? null,
@@ -500,9 +521,6 @@ function Entregas() {
       fee_amount: "",
       tip: "",
       payment_method: "credito",
-      distance_km: "",
-      duration_min: "",
-      idle_min: "",
     }));
     setStops([newStop("coleta"), newStop("entrega")]);
     setRoute(null);
@@ -546,8 +564,10 @@ function Entregas() {
           earnings: Number((g - (g * pct) / 100).toFixed(2)),
           tip: dec(r.tip),
           payment_method: r.payment_method ?? "credito",
-          distance_km: dec(r.distance_km),
-          duration_min: Math.round(dec(r.duration_min)),
+          // Métricas de rota não são digitadas no lote — ficam 0 (sem GPS) e podem ser
+          // completadas depois pelo cálculo automático ao adicionar pontos na entrega.
+          distance_km: 0,
+          duration_min: 0,
           idle_min: 0,
           pickup_address: null,
           dropoff_address: null,
@@ -765,11 +785,6 @@ function Entregas() {
                       value={r.tip}
                       onChange={(v) => patchQuickRow(r.key, { tip: v })}
                     />
-                    <Field
-                      label="Distância (km)"
-                      value={r.distance_km}
-                      onChange={(v) => patchQuickRow(r.key, { distance_km: v })}
-                    />
                   </div>
                 </div>
               ))}
@@ -908,24 +923,11 @@ function Entregas() {
                   <option value="dinheiro">Dinheiro</option>
                 </select>
               </div>
-              <Field
-                label="Distância (km)"
-                value={form.distance_km}
-                onChange={(v) => set("distance_km", v)}
-              />
-              <Field
-                label="Duração (min)"
-                value={form.duration_min}
-                onChange={(v) => set("duration_min", v)}
-              />
-              <p className="col-span-2 text-xs text-muted-foreground">
-                Distância e duração são preenchidas automaticamente ao capturar os pontos pelo GPS.
+              <p className="col-span-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+                <Zap className="size-3.5 shrink-0" />
+                Distância, duração e tempo parado são calculados automaticamente ao capturar os
+                pontos pelo GPS — não é preciso digitar nada.
               </p>
-              <Field
-                label="Tempo parado (min)"
-                value={form.idle_min}
-                onChange={(v) => set("idle_min", v)}
-              />
             </div>
             <div className="rounded-md border border-border bg-muted/40 p-3 text-xs">
               <div className="flex justify-between">
@@ -1424,24 +1426,19 @@ function Entregas() {
                                   updateDelivery.isPending
                                 }
                                 onClick={async () => {
-                                  const filled = recordedStops(
-                                    finishing.stops
-                                      .filter((s) => s.address.trim())
-                                      .map((s) => ({
-                                        kind: s.kind,
-                                        address: s.address.trim(),
-                                        lat: s.lat,
-                                        lng: s.lng,
-                                      })),
+                                  const newPts = finishing.stops.filter(
+                                    (s) => s.address.trim() || (s.lat != null && s.lng != null),
                                   );
-                                  const last = filled[filled.length - 1];
+                                  const last = newPts[newPts.length - 1];
                                   try {
-                                    const allPts = [...raw, ...filled];
+                                    const allPts = [...raw, ...newPts];
                                     let routed: typeof allPts = allPts;
                                     const extra: {
                                       distance_km?: number;
                                       duration_min?: number;
+                                      idle_min?: number;
                                     } = {};
+                                    // Distância, duração e tempo parado calculados automaticamente.
                                     const totals = await routeTotals(allPts);
                                     if (totals) {
                                       routed = totals.pts as typeof allPts;
@@ -1452,12 +1449,28 @@ function Entregas() {
                                         "Não foi possível calcular a distância desta entrega — verifique se os pontos têm endereço ou GPS preenchido e tente novamente.",
                                       );
                                     }
+                                    const metrics = autoMetrics(newPts, totals ?? null);
+                                    extra.idle_min = Math.round(dec(metrics.idle_min));
+                                    if (!extra.duration_min) {
+                                      extra.duration_min = Math.round(dec(metrics.duration_min));
+                                    }
                                     await updateDelivery.mutateAsync({
                                       id: d.id,
                                       values: {
                                         dropoff_address: last?.address ?? "",
                                         status: "concluida",
-                                        stops: routed,
+                                        stops: [
+                                          ...raw,
+                                          ...recordedStops(
+                                            newPts.map((s) => ({
+                                              kind: s.kind,
+                                              address: s.address.trim(),
+                                              lat: s.lat,
+                                              lng: s.lng,
+                                              capturedAt: s.capturedAt,
+                                            })),
+                                          ),
+                                        ],
                                         ...extra,
                                       },
                                     });

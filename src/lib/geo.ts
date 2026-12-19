@@ -4,6 +4,8 @@ export type Stop = {
   address: string;
   lat: number | null;
   lng: number | null;
+  /** Momento da captura do ponto (GPS/manual) — usado p/ calcular duração e tempo parado. */
+  capturedAt?: number;
 };
 
 export type RouteLeg = {

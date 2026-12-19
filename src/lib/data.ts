@@ -31,6 +31,8 @@ export type DeliveryStop = {
   lat: number | null;
   lng: number | null;
   recorded_at?: string;
+  /** Timestamp (ms) da captura do ponto — permite calcular duração/tempo parado automaticamente. */
+  capturedAt?: number;
 };
 
 export type PaymentMethod = "credito" | "pix" | "dinheiro";
