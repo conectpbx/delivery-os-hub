@@ -10,6 +10,7 @@ import {
   Route as RouteIcon,
   Trash2,
   X,
+  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
@@ -23,12 +24,14 @@ import {
   useApps,
   useDeliveries,
   useInsert,
+  useInsertMany,
   useGoals,
   useInsertApp,
   useProfile,
   useRemove,
   useUpdate,
   useUpdateApp,
+  useUpdateOptimistic,
 } from "@/lib/data";
 import type { Delivery, DeliveryStop, PaymentMethod } from "@/lib/data";
 
@@ -148,9 +151,11 @@ function Entregas() {
   const goals = useGoals();
   const profile = useProfile();
   const insert = useInsert("deliveries", "deliveries");
+  const insertMany = useInsertMany("deliveries", "deliveries");
   const insertApp = useInsertApp();
   const updateApp = useUpdateApp();
   const updateDelivery = useUpdate<Record<string, unknown>>("deliveries", "deliveries");
+  const finishRoute = useUpdateOptimistic<Record<string, unknown>>("deliveries", "deliveries");
   const remove = useRemove("deliveries", "deliveries");
   const [geoTarget, setGeoTarget] = useState<string | null>(null);
   const [accuracy, setAccuracy] = useState<number | null>(null);
@@ -171,6 +176,34 @@ function Entregas() {
   } | null>("entregas.finishing", null);
   const [finishGeo, setFinishGeo] = useState<string | null>(null);
   const [histRange, setHistRange] = useState<"hoje" | "7d" | "mes" | "tudo">("hoje");
+
+  // Registro rápido em lote (várias corridas → 1 INSERT)
+  type QuickRow = {
+    key: string;
+    app_name: string;
+    earnings: string;
+    fee_percent: string;
+    tip: string;
+    distance_km: string;
+    duration_min: string;
+    payment_method: PaymentMethod;
+  };
+  const newQuickRow = (): QuickRow => ({
+    key: `q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    app_name: "",
+    earnings: "",
+    fee_percent: "",
+    tip: "",
+    distance_km: "",
+    duration_min: "",
+    payment_method: "credito",
+  });
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [quickRows, setQuickRows] = useState<QuickRow[]>([]);
+  const patchQuickRow = (key: string, values: Partial<QuickRow>) =>
+    setQuickRows((rows) => rows.map((r) => (r.key === key ? { ...r, ...values } : r)));
+  const quickAppFee = (name: string) =>
+    Number((apps.data ?? []).find((a) => a.name === name)?.fee_percent ?? 0);
 
   const [form, setForm] = usePersistentState("entregas.form", {
     app_name: "",
@@ -429,10 +462,54 @@ function Entregas() {
     toast.success(`Trecho ${index + 1} aplicado no formulário`);
   }
 
-  async function save(finalized: boolean) {
+  /** Monta o payload de uma corrida a partir do formulário + pontos atuais. */
+  function buildDeliveryRow(finalized: boolean) {
     const filled = stops.filter((s) => s.address.trim() || (s.lat != null && s.lng != null));
     const first = filled[0];
     const last = finalized ? filled[filled.length - 1] : null;
+    return {
+      app_name: form.app_name,
+      gross_earnings: gross,
+      fee_percent: feePct,
+      earnings: Number(net.toFixed(2)),
+      tip: dec(form.tip),
+      payment_method: form.payment_method ?? "credito",
+      distance_km: dec(form.distance_km),
+      duration_min: Math.round(dec(form.duration_min)),
+      idle_min: Math.round(dec(form.idle_min)),
+      pickup_address: first?.address || null,
+      dropoff_address: finalized ? last?.address || null : null,
+      lat: first?.lat ?? null,
+      lng: first?.lng ?? null,
+      status: finalized ? ("concluida" as const) : ("em_rota" as const),
+      stops: recordedStops(
+        filled.map((s) => ({
+          kind: s.kind,
+          address: s.address,
+          lat: s.lat,
+          lng: s.lng,
+        })),
+      ),
+    };
+  }
+
+  function resetQuickForm() {
+    setForm((f) => ({
+      ...f,
+      earnings: "",
+      fee_amount: "",
+      tip: "",
+      payment_method: "credito",
+      distance_km: "",
+      duration_min: "",
+      idle_min: "",
+    }));
+    setStops([newStop("coleta"), newStop("entrega")]);
+    setRoute(null);
+    setShowRoute(false);
+  }
+
+  async function save(finalized: boolean) {
     if (!form.app_name) {
       toast.error("Selecione o aplicativo da corrida");
       return;
@@ -442,48 +519,58 @@ function Entregas() {
       return;
     }
     try {
-      await insert.mutateAsync({
-        app_name: form.app_name,
-        gross_earnings: gross,
-        fee_percent: feePct,
-        earnings: Number(net.toFixed(2)),
-        tip: dec(form.tip),
-        payment_method: form.payment_method ?? "credito",
-        distance_km: dec(form.distance_km),
-        duration_min: Math.round(dec(form.duration_min)),
-        idle_min: Math.round(dec(form.idle_min)),
-        pickup_address: first?.address || null,
-        dropoff_address: finalized ? last?.address || null : null,
-        lat: first?.lat ?? null,
-        lng: first?.lng ?? null,
-        status: finalized ? "concluida" : "em_rota",
-        stops: recordedStops(
-          filled.map((s) => ({
-            kind: s.kind,
-            address: s.address,
-            lat: s.lat,
-            lng: s.lng,
-          })),
-        ),
-      });
+      await insert.mutateAsync(buildDeliveryRow(finalized));
       toast.success(
         finalized ? "Entrega registrada" : "Entrega salva em rota — defina o ponto final depois",
       );
-      setForm((f) => ({
-        ...f,
-        earnings: "",
-        fee_amount: "",
-        tip: "",
-        payment_method: "credito",
-        distance_km: "",
-        duration_min: "",
-        idle_min: "",
-      }));
-      setStops([newStop("coleta"), newStop("entrega")]);
-      setRoute(null);
-      setShowRoute(false);
+      resetQuickForm();
     } catch {
       toast.error("Erro ao salvar a entrega");
+    }
+  }
+
+  /**
+   * Registro rápido em lote: várias corridas do dia em um único INSERT (batch).
+   * Mais ágil que salvar uma a uma — 1 round-trip de rede para N entregas.
+   */
+  async function saveBatch() {
+    const rows = quickRows
+      .map((r) => {
+        const g = dec(r.earnings);
+        if (!r.app_name || g <= 0) return null;
+        const pct = Math.min(Math.max(dec(r.fee_percent), 0), 100);
+        return {
+          app_name: r.app_name,
+          gross_earnings: g,
+          fee_percent: pct,
+          earnings: Number((g - (g * pct) / 100).toFixed(2)),
+          tip: dec(r.tip),
+          payment_method: r.payment_method ?? "credito",
+          distance_km: dec(r.distance_km),
+          duration_min: Math.round(dec(r.duration_min)),
+          idle_min: 0,
+          pickup_address: null,
+          dropoff_address: null,
+          lat: null,
+          lng: null,
+          status: "concluida" as const,
+          stops: [],
+        };
+      })
+      .filter((r): r is NonNullable<typeof r> => r !== null);
+    if (!rows.length) {
+      toast.error("Preencha ao menos uma linha com aplicativo e valor");
+      return;
+    }
+    try {
+      await insertMany.mutateAsync(rows);
+      toast.success(
+        `${rows.length} entrega${rows.length === 1 ? "" : "s"} enviada${rows.length === 1 ? "" : "s"} de uma vez`,
+      );
+      setQuickOpen(false);
+      setQuickRows([]);
+    } catch {
+      toast.error("Erro ao enviar as entregas — os registros foram removidos da lista, tente novamente");
     }
   }
 
@@ -591,7 +678,125 @@ function Entregas() {
       ) : null}
 
       <div className="mt-4 grid min-w-0 gap-4 lg:grid-cols-[380px_minmax(0,1fr)] [&>*]:min-w-0">
-        <SectionCard title="Nova entrega" description="Preencha após finalizar a corrida">
+        <SectionCard
+          title="Nova entrega"
+          description="Preencha após finalizar a corrida">
+          <div className="mb-3 flex min-w-0 gap-2">
+            <Button
+              type="button"
+              variant={quickOpen ? "secondary" : "outline"}
+              size="sm"
+              className="min-w-0 flex-1"
+              onClick={() => {
+                setQuickOpen((v) => {
+                  const next = !v;
+                  if (next && !quickRows.length) setQuickRows([newQuickRow()]);
+                  return next;
+                });
+              }}
+            >
+              <Zap className="mr-1 size-4" />
+              {quickOpen ? "Modo detalhado" : "Registro rápido em lote"}
+            </Button>
+          </div>
+
+          {quickOpen ? (
+            <div className="space-y-3">
+              <p className="text-xs text-muted-foreground">
+                Lance várias corridas e envie todas em um único envio — ideal para fechar o dia no
+                fim do turno.
+              </p>
+              {quickRows.map((r, i) => (
+                <div key={r.key} className="space-y-2 rounded-md border border-border p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-muted-foreground">
+                      Corrida {i + 1}
+                    </span>
+                    {quickRows.length > 1 ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="size-7"
+                        aria-label={`Remover corrida ${i + 1}`}
+                        onClick={() => setQuickRows((rows) => rows.filter((x) => x.key !== r.key))}
+                      >
+                        <X className="size-3.5" />
+                      </Button>
+                    ) : null}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 [&>*]:min-w-0">
+                    <select
+                      value={r.app_name}
+                      onChange={(e) =>
+                        patchQuickRow(r.key, {
+                          app_name: e.target.value,
+                          fee_percent: quickRows.every(
+                            (x) => x.key === r.key || !x.fee_percent,
+                          )
+                            ? String(quickAppFee(e.target.value))
+                            : r.fee_percent,
+                        })
+                      }
+                      className="col-span-2 h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                      aria-label={`Aplicativo da corrida ${i + 1}`}
+                    >
+                      <option value="" disabled>
+                        Aplicativo…
+                      </option>
+                      {(apps.data ?? []).map((a) => (
+                        <option key={a.id} value={a.name}>
+                          {a.name}
+                        </option>
+                      ))}
+                    </select>
+                    <Field
+                      label="Valor bruto (R$)"
+                      value={r.earnings}
+                      onChange={(v) => patchQuickRow(r.key, { earnings: v })}
+                    />
+                    <Field
+                      label="Taxa (%)"
+                      value={r.fee_percent}
+                      onChange={(v) => patchQuickRow(r.key, { fee_percent: v })}
+                    />
+                    <Field
+                      label="Gorjeta (R$)"
+                      value={r.tip}
+                      onChange={(v) => patchQuickRow(r.key, { tip: v })}
+                    />
+                    <Field
+                      label="Distância (km)"
+                      value={r.distance_km}
+                      onChange={(v) => patchQuickRow(r.key, { distance_km: v })}
+                    />
+                  </div>
+                </div>
+              ))}
+              <div className="flex min-w-0 gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-w-0 flex-1"
+                  onClick={() => setQuickRows((rows) => [...rows, newQuickRow()])}
+                >
+                  <Plus className="mr-1 size-4" /> Adicionar corrida
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="min-w-0 flex-1"
+                  disabled={insertMany.isPending}
+                  onClick={() => void saveBatch()}
+                >
+                  {insertMany.isPending
+                    ? "Enviando…"
+                    : `Salvar ${quickRows.filter((r) => r.app_name && dec(r.earnings) > 0).length || ""} entrega${quickRows.filter((r) => r.app_name && dec(r.earnings) > 0).length === 1 ? "" : "s"}`}
+                </Button>
+              </div>
+            </div>
+          ) : (
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -872,6 +1077,7 @@ function Entregas() {
                 : "Sem ponto final: fica “Em rota” e você define o destino depois."}
             </p>
           </form>
+          )}
         </SectionCard>
 
         <div className="space-y-4">

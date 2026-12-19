@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
@@ -181,31 +181,144 @@ export function useProfile(enabled = true) {
   });
 }
 
+/** Insere uma linha e devolve o registro completo (id/occurred_at gerados pelo banco). */
+async function insertOne(
+  table: string,
+  values: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const { data, error } = await db.from(table).insert(values).select("*").single();
+  if (error) throw error;
+  return data as Record<string, unknown>;
+}
+
+/**
+ * Inserção otimista: o registro aparece na lista imediatamente (UX ágil no celular),
+ * o INSERT acontece em paralelo e só invalidamos o cache quando algo diverge do previsto.
+ */
 export function useInsert<T extends Record<string, unknown>>(table: string, key: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (values: T) => {
-      const { data: auth } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }));
-      if (!auth.user) throw new Error("Sessão expirada. Entre novamente para salvar.");
-      const payload = { ...values, user_id: auth.user.id };
+      // getSession lê o token localmente — evita o round-trip network de getUser() a cada toque.
+      const { data: auth } = await supabase.auth.getSession();
+      if (!auth.session?.user) throw new Error("Sessão expirada. Entre novamente para salvar.");
+      const payload = { ...values, user_id: auth.session.user.id };
 
       if (isOffline()) {
-        const queued = await enqueueInsert(table, key, payload, auth.user.id);
+        const queued = await enqueueInsert(table, key, payload, auth.session.user.id);
         return { id: queued.id, occurred_at: queued.createdAt, ...payload };
       }
 
-      const { data, error } = await db.from(table).insert(payload).select("*").single();
-      if (error) throw error;
-      return data as Record<string, unknown>;
+      return insertOne(table, payload);
     },
-    onSuccess: async (created) => {
-      qc.setQueryData([key], (old: unknown) => {
-        const current = (old as Record<string, unknown>[] | undefined) ?? [];
-        return [created, ...current.filter((item) => item["id"] !== created["id"])];
-      });
-      await qc.invalidateQueries({ queryKey: [key] });
+    onMutate: async (values: T) => {
+      await qc.cancelQueries({ queryKey: [key] });
+      const previous = qc.getQueryData<Record<string, unknown>[]>([key]);
+      const draft = {
+        ...values,
+        id: `pending-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        occurred_at: new Date().toISOString(),
+      };
+      qc.setQueryData<Record<string, unknown>[]>([key], (old = []) => [draft, ...old]);
+      return { previous, draftId: draft.id };
+    },
+    onError: (_err, _values, ctx) => {
+      if (ctx?.previous) qc.setQueryData([key], ctx.previous);
+    },
+    onSuccess: (created, _values, ctx) => {
+      const sameShape =
+        !!ctx &&
+        created["id"] === ctx.draftId; // offline: já usamos o rascunho como registro final
+      qc.setQueryData<Record<string, unknown>[]>([key], (old = []) =>
+        old.map((item) => (item["id"] === ctx?.draftId ? created : item)),
+      );
+      // Sem round-trip extra: os dados reais já chegaram pelo INSERT ... RETURNING e pela
+      // assinatura realtime da tabela. Só revalidamos se o servidor divergiu do rascunho.
+      if (!sameShape) void qc.invalidateQueries({ queryKey: [key] });
     },
   });
+}
+
+/**
+ * Forma mais ágil de registrar várias entregas de uma vez: um único INSERT em lote
+ * (batch) com RETURNING, atualização otimista da lista e falha revertida automaticamente.
+ */
+export function useInsertMany<T extends Record<string, unknown>>(table: string, key: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (rows: T[]) => {
+      const { data: auth } = await supabase.auth.getSession();
+      if (!auth.session?.user) throw new Error("Sessão expirada. Entre novamente para salvar.");
+      const userId = auth.session.user.id;
+      const payloads = rows.map((values) => ({ ...values, user_id: userId }));
+
+      if (isOffline()) {
+        const queued = await Promise.all(
+          payloads.map((payload) => enqueueInsert(table, key, payload, userId)),
+        );
+        return queued.map((q) => ({ id: q.id, occurred_at: q.createdAt, ...q.values }));
+      }
+
+      const { data, error } = await db.from(table).insert(payloads).select("*");
+      if (error) throw error;
+      return (data ?? []) as Record<string, unknown>[];
+    },
+    onMutate: async (rows: T[]) => {
+      await qc.cancelQueries({ queryKey: [key] });
+      const previous = qc.getQueryData<Record<string, unknown>[]>([key]);
+      const stamp = Date.now();
+      const drafts = rows.map((values, i) => ({
+        ...values,
+        id: `pending-${stamp}-${i}-${Math.random().toString(36).slice(2, 8)}`,
+        occurred_at: new Date(stamp + i).toISOString(),
+      }));
+      qc.setQueryData<Record<string, unknown>[]>([key], (old = []) => [...drafts, ...old]);
+      return { previous, draftIds: drafts.map((d) => d.id) };
+    },
+    onError: (_err, _rows, ctx) => {
+      if (ctx?.previous) qc.setQueryData([key], ctx.previous);
+    },
+    onSuccess: (created, _rows, ctx) => {
+      const byDraft = new Map<string, Record<string, unknown>>();
+      (ctx?.draftIds ?? []).forEach((id, i) => {
+        if (created[i]) byDraft.set(id, created[i]);
+      });
+      qc.setQueryData<Record<string, unknown>[]>([key], (old = []) =>
+        old.map((item) => byDraft.get(item["id"] as string) ?? item),
+      );
+      void qc.invalidateQueries({ queryKey: [key] });
+    },
+  });
+}
+
+/**
+ * Atualiza uma linha refletindo na lista imediatamente (sem esperar o round-trip nem
+ * a revalidação) — usado ao concluir rotas em andamento durante o turno.
+ */
+export function useUpdateOptimistic<T extends Record<string, unknown>>(
+  table: string,
+  key: string,
+) {
+  const qc = useQueryClient();
+  const base = useUpdate<T>(table, key);
+  const update = useCallback(
+    async ({ id, values }: { id: string; values: T }) => {
+      await qc.cancelQueries({ queryKey: [key] });
+      const previous = qc.getQueryData<Record<string, unknown>[]>([key]);
+      qc.setQueryData<Record<string, unknown>[]>([key], (old = []) =>
+        old.map((item) => (item["id"] === id ? { ...item, ...values } : item)),
+      );
+      try {
+        await base.mutateAsync({ id, values });
+      } catch (err) {
+        if (previous) qc.setQueryData([key], previous);
+        throw err;
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [key, qc, base.mutateAsync],
+  );
+  return { update, isPending: base.isPending, reset: base.reset };
 }
 
 export function useRemove(table: string, key: string) {
