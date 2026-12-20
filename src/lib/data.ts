@@ -112,6 +112,8 @@ export type DeliveryStop = {
   lat: number | null;
   lng: number | null;
   recorded_at?: string;
+  /** Timestamp (ms) da captura do ponto — permite calcular duração/tempo parado automaticamente. */
+  capturedAt?: number;
 };
 
 export type PaymentMethod = "credito" | "pix" | "dinheiro";
@@ -305,6 +307,20 @@ export function useProfile(enabled = true) {
   });
 }
 
+/** Insere uma linha e devolve o registro completo (id/occurred_at gerados pelo banco). */
+async function insertOne(
+  table: string,
+  values: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const { data, error } = await db.from(table).insert(values).select("*").single();
+  if (error) throw error;
+  return data as Record<string, unknown>;
+}
+
+/**
+ * Inserção otimista: o registro aparece na lista imediatamente (UX ágil no celular),
+ * o INSERT acontece em paralelo e só invalidamos o cache quando algo diverge do previsto.
+ */
 export function useInsert<T extends Record<string, unknown>>(table: string, key: string) {
   const qc = useQueryClient();
   return useMutation({
@@ -328,7 +344,22 @@ export function useInsert<T extends Record<string, unknown>>(table: string, key:
           : db.from(table).insert(payload);
       const { data, error } = await write.select("*").single();
       if (error) throw error;
-      return data as Record<string, unknown>;
+      return (data ?? []) as Record<string, unknown>[];
+    },
+    onMutate: async (rows: T[]) => {
+      await qc.cancelQueries({ queryKey: [key] });
+      const previous = qc.getQueryData<Record<string, unknown>[]>([key]);
+      const stamp = Date.now();
+      const drafts = rows.map((values, i) => ({
+        ...values,
+        id: `pending-${stamp}-${i}-${Math.random().toString(36).slice(2, 8)}`,
+        occurred_at: new Date(stamp + i).toISOString(),
+      }));
+      qc.setQueryData<Record<string, unknown>[]>([key], (old = []) => [...drafts, ...old]);
+      return { previous, draftIds: drafts.map((d) => d.id) };
+    },
+    onError: (_err, _rows, ctx) => {
+      if (ctx?.previous) qc.setQueryData([key], ctx.previous);
     },
     onSuccess: async (created) => {
       if (created["user_id"] !== authStore.getSnapshot().session?.user.id) return;
@@ -336,6 +367,36 @@ export function useInsert<T extends Record<string, unknown>>(table: string, key:
       await qc.invalidateQueries({ queryKey: [key] });
     },
   });
+}
+
+/**
+ * Atualiza uma linha refletindo na lista imediatamente (sem esperar o round-trip nem
+ * a revalidação) — usado ao concluir rotas em andamento durante o turno.
+ */
+export function useUpdateOptimistic<T extends Record<string, unknown>>(
+  table: string,
+  key: string,
+) {
+  const qc = useQueryClient();
+  const base = useUpdate<T>(table, key);
+  const update = useCallback(
+    async ({ id, values }: { id: string; values: T }) => {
+      await qc.cancelQueries({ queryKey: [key] });
+      const previous = qc.getQueryData<Record<string, unknown>[]>([key]);
+      qc.setQueryData<Record<string, unknown>[]>([key], (old = []) =>
+        old.map((item) => (item["id"] === id ? { ...item, ...values } : item)),
+      );
+      try {
+        await base.mutateAsync({ id, values });
+      } catch (err) {
+        if (previous) qc.setQueryData([key], previous);
+        throw err;
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [key, qc, base.mutateAsync],
+  );
+  return { update, isPending: base.isPending, reset: base.reset };
 }
 
 export function useRemove(table: string, key: string) {
