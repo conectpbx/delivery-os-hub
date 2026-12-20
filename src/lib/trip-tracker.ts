@@ -1,8 +1,55 @@
+import { activeJourneyReader } from "./active-journey-read";
+import { journeySyncError } from "./journey-sync-error";
+import { repairLegacyTrip } from "./legacy-trip";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useAuth } from "@/hooks/useAuth";
+import { useAuth, authStore } from "@/hooks/useAuth";
+import { useInsert } from "./data";
+import { supabase } from "@/integrations/supabase/client";
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+const remoteDb = supabase as unknown as SupabaseClient;
+import { createTripSync, nextTripUpdateAt, type TripSyncAction } from "./trip-sync";
+export { mergeRemoteTrip } from "./trip-sync";
+const REMOTE_PULL_MS = 5_000;
+
+async function pushRemote(
+  userId: string,
+  state: TripState,
+  action: TripSyncAction,
+): Promise<TripState> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) throw new Error("offline");
+  activeJourneyReader.invalidate(userId);
+  const { data, error } = await remoteDb
+    .rpc("sync_active_work_journey", {
+      _user_id: userId,
+      _state: { ...state, last: null, pendingSave: false, synced: true },
+      _action: action,
+    })
+    .abortSignal(AbortSignal.timeout(10_000));
+  activeJourneyReader.invalidate(userId);
+  if (error) throw error;
+  return { ...EMPTY, ...(data as TripState), last: null, synced: true };
+}
+
+async function pullRemote(userId: string): Promise<TripState | null> {
+  const state = await activeJourneyReader.read(userId);
+  return state ? { ...EMPTY, ...state, last: null, synced: true } : null;
+}
+
+import { beginPause, endPause, type JourneyPause } from "./operation-time";
+import { sendNativeTripCommand, subscribeNativeGps } from "@/lib/native-gps-bridge";
+import type { GpsDeviceState } from "./gps-integration";
+import type { IntegratedBaseline } from "./integrated-trip";
+import {
+  fallbackToBrowser,
+  initialGpsSource,
+  ingestBrowserGps,
+  ingestIntegratedGps,
+  ingestNativeGps,
+} from "./gps-failover";
+export { haversineKm } from "./gps-distance";
 
 const PREFIX = "deliveryos.trip:";
-const GPS_SAMPLE_INTERVAL_MS = 2_000;
 const STORAGE_WRITE_DELAY_MS = 3_000;
 
 export type GpsPoint = {
@@ -17,11 +64,24 @@ export type TripSource = "browser" | "external";
 export type TripState = {
   active: boolean;
   source: TripSource;
+  preferredGps?: TripSource;
+  externalGpsAt?: string;
+  externalRebaseAfter?: string | null;
+  browserFallbackSince?: string | null;
+  browserGpsAt?: string | null;
   startedAt: string | null;
   endedAt: string | null;
   distanceKm: number;
   points: number;
   last: GpsPoint | null;
+  integratedBaseline?: IntegratedBaseline;
+  journeyId?: string;
+  pendingSave?: boolean;
+  pauses?: JourneyPause[];
+  /** Momento da última mudança relevante (início, pausa, retomada, fim). */
+  updatedAt?: string;
+  /** Já foi enviado ao servidor para sincronização entre dispositivos. */
+  synced?: boolean;
 };
 
 const EMPTY: TripState = {
@@ -34,23 +94,23 @@ const EMPTY: TripState = {
   last: null,
 };
 
-export function haversineKm(a: GpsPoint, b: GpsPoint) {
-  const R = 6371;
-  const toRad = (v: number) => (v * Math.PI) / 180;
-  const dLat = toRad(b.lat - a.lat);
-  const dLng = toRad(b.lng - a.lng);
-  const lat1 = toRad(a.lat);
-  const lat2 = toRad(b.lat);
-  const h = Math.sin(dLat / 2) ** 2 + Math.sin(dLng / 2) ** 2 * Math.cos(lat1) * Math.cos(lat2);
-  return 2 * R * Math.asin(Math.sqrt(h));
-}
-
 function load(key: string): TripState {
   if (typeof window === "undefined") return EMPTY;
   try {
     const raw = window.localStorage.getItem(key);
     // Coordenadas exatas nunca são restauradas do armazenamento persistente.
-    return raw ? { ...EMPTY, ...(JSON.parse(raw) as TripState), last: null } : EMPTY;
+    if (!raw) return EMPTY;
+    const loaded = { ...EMPTY, ...(JSON.parse(raw) as TripState), last: null };
+    const repaired = repairLegacyTrip(loaded);
+    // Persist the generated identity once, so reopening does not create another journey.
+    if (repaired !== loaded) {
+      try {
+        window.localStorage.setItem(key, JSON.stringify(repaired));
+      } catch {
+        // Keep the recovered journey in memory when storage is full/unavailable.
+      }
+    }
+    return repaired;
   } catch {
     return EMPTY;
   }
@@ -61,54 +121,30 @@ function save(key: string | null, state: TripState) {
   try {
     // Persiste somente o resumo da jornada. O último ponto GPS vive apenas em memória.
     window.localStorage.setItem(key, JSON.stringify({ ...state, last: null }));
+    window.dispatchEvent(new Event("deliveryos:trip-changed"));
   } catch {
     /* storage indisponível */
   }
 }
 
-function ingest(
-  cur: TripState,
-  point: GpsPoint,
-  maxAccuracy = 50,
-): { next: TripState | null; reason?: "not-active" | "inaccurate" | "noise" | "jump" } {
-  if (!cur.active) return { next: null, reason: "not-active" };
-  const acc = point.accuracy ?? 999;
-  if (acc > maxAccuracy) return { next: null, reason: "inaccurate" };
-
-  const prev = cur.last;
-  let add = 0;
-  if (prev) {
-    const d = haversineKm(prev, point);
-    // ignora ruído (<15m) e saltos absurdos (>2km entre leituras)
-    if (d >= 0.015 && d <= 2) add = d;
-    else if (d < 0.015) return { next: null, reason: "noise" };
-    else return { next: null, reason: "jump" };
-  }
-
-  return {
-    next: {
-      ...cur,
-      source: "external",
-      distanceKm: Math.round((cur.distanceKm + add) * 1000) / 1000,
-      points: cur.points + 1,
-      last: point,
-    },
-  };
-}
-
 /**
  * Captura contínua de quilometragem via GPS.
- * Filtra pontos imprecisos (>50m de erro) e saltos irreais para evitar inflar a distância.
+ * Filtra pontos antigos, ruído proporcional à precisão e velocidades irreais.
  * Também aceita pontos vindos de um app nativo pela rede Wi-Fi (pushGps).
  */
 export function useTripTracker() {
   const { user, loading } = useAuth();
+  const addJourney = useInsert("work_journeys", "work_journeys");
   const storageKey = user ? `${PREFIX}${user.id}` : null;
   const [state, setState] = useState<TripState>(EMPTY);
   const [error, setError] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const syncRef = useRef<ReturnType<typeof createTripSync> | null>(null);
+  const finishInFlight = useRef(false);
+  const [finishing, setFinishing] = useState(false);
   const watchId = useRef<number | null>(null);
+  const locationDenied = useRef(false);
   const stateRef = useRef<TripState>(EMPTY);
-  const lastSampleAt = useRef(0);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const persistSoon = useCallback(() => {
@@ -131,45 +167,161 @@ export function useTripTracker() {
   useEffect(
     () => () => {
       if (saveTimer.current != null) clearTimeout(saveTimer.current);
+      saveTimer.current = null;
       save(storageKey, stateRef.current);
     },
     [storageKey],
   );
 
   useEffect(() => {
-    if (loading || !storageKey) return;
+    const flush = () => save(storageKey, stateRef.current);
+    window.addEventListener("pagehide", flush);
+    return () => window.removeEventListener("pagehide", flush);
+  }, [storageKey]);
+
+  useEffect(() => {
+    finishInFlight.current = false;
+    setFinishing(false);
+    setSyncError(null);
+    if (loading || !storageKey) {
+      stateRef.current = { ...EMPTY };
+      setState(stateRef.current);
+      setSyncError(null);
+      return;
+    }
     const loaded = load(storageKey);
     stateRef.current = loaded;
     setState(loaded);
   }, [loading, storageKey]);
 
+  const userId = user?.id ?? null;
+  const syncNow = useCallback(
+    (next: TripState, action: TripSyncAction = "update") =>
+      syncRef.current?.publish(next, action) ?? Promise.resolve(),
+    [],
+  );
+  const retrySync = useCallback(() => {
+    void syncRef.current?.refresh();
+  }, []);
+
+  useEffect(() => {
+    if (loading || !userId) return;
+    const sync = createTripSync({
+      local: () => stateRef.current,
+      canWrite: () => authStore.getSnapshot().session?.user.id === userId,
+      apply: (next) => {
+        stateRef.current = next;
+        setState(next);
+        save(storageKey, next);
+      },
+      read: () => pullRemote(userId),
+      write: (next, action) => pushRemote(userId, next, action),
+      error: (error) => setSyncError(journeySyncError(error)),
+    });
+    syncRef.current = sync;
+    const refresh = () => {
+      if (navigator.onLine !== false) void sync.refresh();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== storageKey || !storageKey) return;
+      const next = load(storageKey);
+      stateRef.current = next;
+      setState(next);
+      refresh();
+    };
+    const channel = remoteDb
+      .channel(`active-journey:${userId}:${crypto.randomUUID()}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "active_work_journeys",
+          filter: `user_id=eq.${userId}`,
+        },
+        refresh,
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "active_work_journeys",
+          filter: `user_id=eq.${userId}`,
+        },
+        refresh,
+      )
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED") refresh();
+      });
+    refresh();
+    const timer = setInterval(refresh, REMOTE_PULL_MS);
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", refresh);
+    window.addEventListener("focus", refresh);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      sync.stop(authStore.getSnapshot().session?.user.id === userId);
+      if (syncRef.current === sync) syncRef.current = null;
+      void remoteDb.removeChannel(channel);
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", refresh);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [loading, userId, storageKey]);
+
   const startWatch = useCallback(() => {
+    if (
+      !stateRef.current.active ||
+      stateRef.current.source !== "browser" ||
+      stateRef.current.pauses?.some((pause) => !pause.ended_at)
+    )
+      return;
     if (typeof navigator === "undefined" || !navigator.geolocation) {
       setError("GPS indisponível neste dispositivo");
       return;
     }
     if (watchId.current != null) return;
+    if (locationDenied.current) {
+      setError(
+        "Permita a localização nas configurações do navegador para usar o GPS deste dispositivo.",
+      );
+      return;
+    }
     watchId.current = navigator.geolocation.watchPosition(
       (pos) => {
-        const now = Date.now();
-        if (now - lastSampleAt.current < GPS_SAMPLE_INTERVAL_MS) return;
-        lastSampleAt.current = now;
         const cur = stateRef.current;
+        if (cur.source !== "browser") return;
+        if (cur.pauses?.some((pause) => !pause.ended_at)) return;
         const point = {
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
           accuracy: pos.coords.accuracy ?? 999,
+          at: new Date(pos.timestamp || Date.now()).toISOString(),
         };
-        const result = ingest(cur, point, 50);
-        if (!result.next) return;
-        apply({ ...result.next, source: "browser" });
+        const next = ingestBrowserGps(cur, point);
+        if (!next) return;
+        setError(null);
+        apply(next);
       },
       (err) => {
-        if (err.code === err.PERMISSION_DENIED) setError("Permissão de localização negada");
-        else if (err.code === err.TIMEOUT) setError("O GPS demorou demais para responder");
+        if (!stateRef.current.active || stateRef.current.source !== "browser") return;
+        if (err.code === err.PERMISSION_DENIED) {
+          locationDenied.current = true;
+          setError(
+            "Permita a localização nas configurações do navegador para usar o GPS deste dispositivo.",
+          );
+          if (watchId.current != null) navigator.geolocation.clearWatch(watchId.current);
+          watchId.current = null;
+        } else if (err.code === err.TIMEOUT) setError("O GPS demorou demais para responder");
         else setError("Não foi possível obter a localização");
       },
-      { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 },
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 },
     );
   }, [apply]);
 
@@ -178,40 +330,212 @@ export function useTripTracker() {
       navigator.geolocation.clearWatch(watchId.current);
     }
     watchId.current = null;
-    lastSampleAt.current = 0;
   }, []);
 
-  // Retoma a captura ao recarregar a página com jornada ativa (somente no browser).
+  const paused = state.pauses?.some((pause) => !pause.ended_at) ?? false;
+  // Suspende durante pausas e reinicia ao voltar para o primeiro plano no iOS.
   useEffect(() => {
-    if (state.active && state.source === "browser") startWatch();
+    if (state.active && state.source === "browser" && !paused) startWatch();
     return stopWatch;
-  }, [state.active, state.source, startWatch, stopWatch]);
+  }, [state.active, state.source, paused, startWatch, stopWatch]);
+
+  useEffect(() => {
+    if (!state.active) return;
+    const check = () => {
+      const next = fallbackToBrowser(stateRef.current);
+      if (next) {
+        setError(null);
+        apply(next);
+      }
+      const current = stateRef.current;
+      if (
+        document.visibilityState === "visible" &&
+        current.active &&
+        current.source === "browser" &&
+        !current.pauses?.some((pause) => !pause.ended_at)
+      ) {
+        startWatch();
+      }
+    };
+    check();
+    const timer = setInterval(check, 5_000);
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      stopWatch();
+      check();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", check);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", check);
+    };
+  }, [state.active, apply, startWatch, stopWatch]);
+
+  const retryBrowserGps = useCallback(() => {
+    if (
+      !stateRef.current.active ||
+      stateRef.current.source !== "browser" ||
+      stateRef.current.pauses?.some((pause) => !pause.ended_at)
+    )
+      return;
+    setError(null);
+    locationDenied.current = false;
+    stopWatch();
+    startWatch();
+  }, [startWatch, stopWatch]);
 
   const pushGps = useCallback(
     (point: GpsPoint) => {
-      const cur = stateRef.current;
-      const result = ingest(cur, point, 60);
-      if (result.next) apply(result.next);
+      const next = ingestNativeGps(stateRef.current, point);
+      if (next) {
+        setError(null);
+        apply(next);
+      }
     },
     [apply],
   );
 
-  const start = useCallback(() => {
-    setError(null);
-    const next = { ...EMPTY, active: true, startedAt: new Date().toISOString() };
-    apply(next);
-    startWatch();
-  }, [apply, startWatch]);
+  useEffect(() => subscribeNativeGps(pushGps), [pushGps]);
 
-  const finish = useCallback(() => {
+  const pushIntegratedGps = useCallback(
+    (reading: GpsDeviceState) => {
+      const next = ingestIntegratedGps(stateRef.current, reading);
+      if (next) {
+        setError(null);
+        apply(next);
+      }
+    },
+    [apply],
+  );
+
+  const start = useCallback(
+    (source: TripSource = "browser", reading?: GpsDeviceState | null) => {
+      if (stateRef.current.active || stateRef.current.pendingSave) return;
+      setError(null);
+      locationDenied.current = false;
+      const gpsSource = initialGpsSource(source, reading);
+      const next = {
+        ...EMPTY,
+        ...gpsSource,
+        active: true,
+        startedAt: new Date().toISOString(),
+        journeyId: crypto.randomUUID(),
+        updatedAt: new Date().toISOString(),
+      };
+      apply(next);
+      save(storageKey, next);
+      void syncNow(next, "start");
+      if (next.source === "browser") startWatch();
+      else stopWatch();
+      sendNativeTripCommand("start");
+    },
+    [apply, startWatch, stopWatch, storageKey, syncNow],
+  );
+
+  const finish = async () => {
+    const current = stateRef.current;
+    if (finishInFlight.current || !current.startedAt || (!current.active && !current.pendingSave))
+      return;
+    finishInFlight.current = true;
+    setFinishing(true);
+    const owner = userId;
     stopWatch();
-    apply({ ...stateRef.current, active: false, endedAt: new Date().toISOString(), last: null });
-  }, [apply, stopWatch]);
+    const endedAt = current.endedAt ?? new Date().toISOString();
+    const next = {
+      ...current,
+      journeyId: current.journeyId ?? crypto.randomUUID(),
+      active: false,
+      pendingSave: true,
+      endedAt,
+      updatedAt: new Date().toISOString(),
+      pauses: endPause(current.pauses ?? [], endedAt),
+      last: null,
+    };
+    apply(next);
+    save(storageKey, next);
+    sendNativeTripCommand("finish");
+    try {
+      await syncNow(next, "finish");
+      if (authStore.getSnapshot().session?.user.id !== owner) return;
+      const record = stateRef.current.journeyId === next.journeyId ? stateRef.current : next;
+      await addJourney.mutateAsync({
+        id: record.journeyId,
+        started_at: record.startedAt,
+        ended_at: record.endedAt,
+        distance_km: record.distanceKm,
+        source: record.source,
+        pauses: record.pauses,
+      });
+      if (
+        authStore.getSnapshot().session?.user.id !== owner ||
+        stateRef.current.journeyId !== next.journeyId
+      )
+        return;
+      const saved = { ...stateRef.current, pendingSave: false };
+      apply(saved);
+      save(storageKey, saved);
+      await syncNow(saved, "finish");
+      retrySync();
+    } catch {
+      if (authStore.getSnapshot().session?.user.id === owner)
+        setError("Jornada preservada neste dispositivo. Tente salvar novamente.");
+    } finally {
+      if (authStore.getSnapshot().session?.user.id === owner) {
+        finishInFlight.current = false;
+        setFinishing(false);
+      }
+    }
+  };
 
   const reset = useCallback(() => {
+    if (stateRef.current.active || stateRef.current.pendingSave) return;
     stopWatch();
     apply(EMPTY);
+    sendNativeTripCommand("reset");
   }, [apply, stopWatch]);
 
-  return { trip: state, error, start, finish, reset, pushGps };
+  const pause = (reason: string) => {
+    const current = stateRef.current;
+    if (!current.active) return;
+    const next = {
+      ...current,
+      last: null,
+      updatedAt: nextTripUpdateAt(current),
+      pauses: beginPause(current.pauses ?? [], reason, new Date().toISOString()),
+    };
+    apply(next);
+    save(storageKey, next);
+    syncNow(next);
+  };
+  const resume = () => {
+    const current = stateRef.current;
+    if (!current.active) return;
+    const next = {
+      ...current,
+      last: null,
+      updatedAt: nextTripUpdateAt(current),
+      pauses: endPause(current.pauses ?? [], new Date().toISOString()),
+    };
+    apply(next);
+    save(storageKey, next);
+    syncNow(next);
+  };
+
+  return {
+    trip: state,
+    syncError,
+    retrySync,
+    error,
+    start,
+    finish,
+    reset,
+    pushGps,
+    pushIntegratedGps,
+    saving: finishing || addJourney.isPending,
+    retryBrowserGps,
+    pause,
+    resume,
+  };
 }

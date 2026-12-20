@@ -33,7 +33,12 @@ export function SmartAlerts({ alerts }: { alerts: SmartAlert[] }) {
       description="Lembretes, avisos e incentivos com base nos seus dados"
       actions={
         visible.length > 3 ? (
-          <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => setExpanded((v) => !v)}>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 px-2 text-xs"
+            onClick={() => setExpanded((v) => !v)}
+          >
             {expanded ? "Ver menos" : `Ver todos (${visible.length})`}
           </Button>
         ) : (
@@ -56,7 +61,7 @@ export function SmartAlerts({ alerts }: { alerts: SmartAlert[] }) {
               <button
                 type="button"
                 aria-label="Dispensar alerta"
-                className="shrink-0 text-xs text-muted-foreground hover:text-foreground"
+                className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-md text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
                 onClick={() => setDismissed((d) => [...d, a.id])}
               >
                 ✕

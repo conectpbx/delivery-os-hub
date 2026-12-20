@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { systemAccessOptions } from "./system-access";
 
 export type AdminOverview = {
   totalUsers: number;
@@ -53,8 +54,6 @@ export type AuditLog = {
   created_at: string;
 };
 
-// The generated database types are updated by Lovable after migrations run.
-// Keep the privileged surface isolated here until that generation happens.
 const adminApi = supabase as unknown as {
   rpc: (
     name: string,
@@ -65,15 +64,13 @@ const adminApi = supabase as unknown as {
       order: (
         column: string,
         options: { ascending: boolean },
-      ) => {
-        limit: (limit: number) => Promise<{ data: unknown; error: Error | null }>;
-      };
+      ) => { limit: (limit: number) => Promise<{ data: unknown; error: Error | null }> };
       single: () => Promise<{ data: unknown; error: Error | null }>;
     };
   };
 };
 
-async function rpc<T>(name: string, args?: Record<string, unknown>): Promise<T> {
+export async function adminRpc<T>(name: string, args?: Record<string, unknown>): Promise<T> {
   const { data, error } = await adminApi.rpc(name, args);
   if (error) throw error;
   return data as T;
@@ -82,7 +79,7 @@ async function rpc<T>(name: string, args?: Record<string, unknown>): Promise<T> 
 export function useIsAdmin(enabled = true) {
   return useQuery({
     queryKey: ["admin", "access"],
-    queryFn: () => rpc<boolean>("is_super_admin"),
+    queryFn: () => adminRpc<boolean>("is_super_admin"),
     enabled,
     staleTime: 60_000,
     retry: false,
@@ -90,12 +87,9 @@ export function useIsAdmin(enabled = true) {
 }
 
 export function useSystemAccess(enabled = true) {
-  return useQuery({
-    queryKey: ["system", "access"],
-    queryFn: () => rpc<SystemAccess>("get_my_system_access"),
-    enabled,
-    staleTime: 30_000,
-  });
+  return useQuery(
+    systemAccessOptions(() => adminRpc<SystemAccess>("get_my_system_access"), enabled),
+  );
 }
 
 export function useSystemModules(enabled = true) {
@@ -117,7 +111,7 @@ export function useSystemModules(enabled = true) {
 export function useAdminOverview(enabled = true) {
   return useQuery({
     queryKey: ["admin", "overview"],
-    queryFn: () => rpc<AdminOverview>("admin_overview"),
+    queryFn: () => adminRpc<AdminOverview>("admin_overview"),
     enabled,
   });
 }
@@ -125,7 +119,7 @@ export function useAdminOverview(enabled = true) {
 export function useAdminUsers(search: string, enabled = true) {
   return useQuery({
     queryKey: ["admin", "users", search],
-    queryFn: () => rpc<AdminUser[]>("admin_list_users", { _search: search, _limit: 100 }),
+    queryFn: () => adminRpc<AdminUser[]>("admin_list_users", { _search: search, _limit: 100 }),
     enabled,
   });
 }
@@ -157,5 +151,3 @@ export function useAuditLogs(enabled = true) {
     enabled,
   });
 }
-
-export { rpc as adminRpc };

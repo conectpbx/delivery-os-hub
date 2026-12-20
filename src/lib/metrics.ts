@@ -1,14 +1,67 @@
+import { recordedDistanceKm } from "./distance-values";
+import { calendarWeekRange } from "./calendar-week";
 import type { Delivery, Expense, Fueling, Goal, Maintenance, Profile } from "./data";
 import { monthKey, parseDateValue } from "./format";
+import {
+  deliveryInterval,
+  deliveryMinutes,
+  operationTime,
+  type WorkJourney,
+} from "./operation-time";
+
+const BUSINESS_TIME_ZONE = "America/Sao_Paulo";
+
+/** Converte um instante para a data/hora civil usada pelo negócio. */
+function operationalDate(value: string) {
+  const instant = parseDateValue(value);
+  if (!value.includes("T")) return instant;
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: BUSINESS_TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(instant);
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find((item) => item.type === type)?.value ?? 0);
+  return new Date(
+    part("year"),
+    part("month") - 1,
+    part("day"),
+    part("hour"),
+    part("minute"),
+    part("second"),
+  );
+}
 
 export function avgFuelPrice(fuelings: Fueling[]) {
-  const valid = fuelings.filter((f) => Number(f.price_per_liter) > 0);
-  if (!valid.length) return 6.1;
-  return valid.reduce((s, f) => s + Number(f.price_per_liter), 0) / valid.length;
+  let liters = 0,
+    paid = 0;
+  const legacyPrices: number[] = [];
+  for (const fueling of fuelings) {
+    const volume = Number(fueling.liters),
+      price = Number(fueling.price_per_liter),
+      total = Number(fueling.total);
+    const validPrice = Number.isFinite(price) && price > 0;
+    if (validPrice) legacyPrices.push(price);
+    if (!Number.isFinite(volume) || volume <= 0) continue;
+    const cost = Number.isFinite(total) && total > 0 ? total : validPrice ? volume * price : 0;
+    if (!Number.isFinite(cost) || cost <= 0) continue;
+    liters += volume;
+    paid += cost;
+  }
+  if (liters > 0) return paid / liters;
+  return legacyPrices.length
+    ? legacyPrices.reduce((sum, price) => sum + price, 0) / legacyPrices.length
+    : 6.1;
 }
 
 export function costPerKm(fuelings: Fueling[], profile: Profile | null | undefined) {
-  const eff = Number(profile?.fuel_efficiency) > 0 ? Number(profile?.fuel_efficiency) : 12;
+  const efficiency = Number(profile?.fuel_efficiency);
+  const eff = Number.isFinite(efficiency) && efficiency > 0 ? efficiency : 12;
   return avgFuelPrice(fuelings) / eff;
 }
 
@@ -58,7 +111,12 @@ export function maintenanceReservePerKm(maintenances: Maintenance[]): Maintenanc
       incomplete.push(maintenance);
       continue;
     }
-    if (Number.isFinite(intervalKm) && intervalKm > 0) {
+    if (
+      maintenance.odometer != null &&
+      maintenance.next_due_km != null &&
+      Number.isFinite(intervalKm) &&
+      intervalKm > 0
+    ) {
       items.push({
         maintenance,
         intervalKm,
@@ -200,6 +258,167 @@ export type Summary = {
   perHour: number;
 };
 
+export type ReportGranularity = "day" | "week" | "month";
+
+export type ReportBreakdownRow = {
+  key: string;
+  from: Date;
+  to: Date;
+  revenue: number;
+  fuelCost: number;
+  otherCost: number;
+  maintenanceCost: number;
+  totalCost: number;
+  profit: number;
+  distance: number;
+  workedMin: number;
+  idleMin: number;
+  count: number;
+  revenuePerKm: number;
+  totalMin: number;
+  journeyMin: number;
+  unassignedMin: number;
+  pauseMin: number;
+  profitPerHour: number;
+  costPerKm: number;
+};
+
+/**
+ * Consolida os lançamentos de caixa e a operação em dias, semanas civis ou meses.
+ * Semanas começam na segunda-feira; custos permanecem no período em que foram pagos.
+ */
+export function reportBreakdown(
+  deliveries: Delivery[],
+  expenses: Expense[],
+  fuelings: Fueling[],
+  maintenances: Maintenance[],
+  granularity: ReportGranularity,
+  journeys: WorkJourney[] = [],
+  now = new Date(),
+  range?: { from: Date; to: Date },
+): ReportBreakdownRow[] {
+  type MutableRow = Omit<
+    ReportBreakdownRow,
+    | "totalCost"
+    | "profit"
+    | "revenuePerKm"
+    | "profitPerHour"
+    | "costPerKm"
+    | "totalMin"
+    | "journeyMin"
+    | "unassignedMin"
+    | "pauseMin"
+  >;
+  const rows = new Map<string, MutableRow>();
+
+  const bucket = (value: string) => {
+    const occurred = operationalDate(value);
+    const from =
+      granularity === "month"
+        ? startOfMonth(occurred)
+        : granularity === "week"
+          ? startOfWeek(occurred)
+          : startOfDay(occurred);
+    const to =
+      granularity === "month"
+        ? endOfMonth(from)
+        : granularity === "week"
+          ? endOfWeek(from)
+          : endOfDay(from);
+    const key = `${from.getFullYear()}-${String(from.getMonth() + 1).padStart(2, "0")}-${String(from.getDate()).padStart(2, "0")}`;
+    let row = rows.get(key);
+    if (!row) {
+      row = {
+        key,
+        from,
+        to,
+        revenue: 0,
+        fuelCost: 0,
+        otherCost: 0,
+        maintenanceCost: 0,
+        distance: 0,
+        workedMin: 0,
+        idleMin: 0,
+        count: 0,
+      };
+      rows.set(key, row);
+    }
+    return row;
+  };
+
+  for (const delivery of deliveries) {
+    if (range && !filterByRange([delivery], (d) => d.occurred_at, range.from, range.to).length)
+      continue;
+    const row = bucket(delivery.occurred_at);
+    row.revenue += Number(delivery.earnings) + Number(delivery.tip);
+    row.distance += recordedDistanceKm(delivery.distance_km);
+    row.workedMin += deliveryMinutes(delivery, now);
+    row.idleMin += Number(delivery.idle_min);
+    row.count += 1;
+  }
+  for (const expense of expenses) bucket(expense.occurred_at).otherCost += Number(expense.amount);
+  for (const fueling of fuelings) bucket(fueling.occurred_at).fuelCost += Number(fueling.total);
+  for (const maintenance of maintenances) {
+    bucket(maintenance.performed_at).maintenanceCost += Number(maintenance.cost);
+  }
+  for (const journey of journeys) {
+    const cursor = startOfDay(operationalDate(journey.started_at));
+    const last = operationalDate(journey.ended_at ?? now.toISOString());
+    while (cursor <= last) {
+      bucket(
+        `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, "0")}-${String(cursor.getDate()).padStart(2, "0")}`,
+      );
+      cursor.setDate(cursor.getDate() + 1);
+    }
+  }
+
+  // Routes may be open across midnight even when no journey was recorded on the next day.
+  for (const delivery of deliveries) {
+    const interval = deliveryInterval(delivery, now);
+    if (!interval || interval[1] <= interval[0]) continue;
+    const cursor = startOfDay(operationalDate(new Date(interval[0]).toISOString()));
+    const last = operationalDate(new Date(interval[1] - 1).toISOString());
+    while (cursor <= last) {
+      bucket(
+        `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, "0")}-${String(cursor.getDate()).padStart(2, "0")}`,
+      );
+      cursor.setDate(cursor.getDate() + 1);
+    }
+  }
+
+  return [...rows.values()]
+    .map((row) => {
+      const totalCost = row.fuelCost + row.otherCost + row.maintenanceCost;
+      const profit = row.revenue - totalCost;
+      // Convert civil São Paulo bucket boundaries back to instants before clipping elapsed time.
+      const businessStart = new Date(`${row.key}T00:00:00-03:00`);
+      const endKey = `${row.to.getFullYear()}-${String(row.to.getMonth() + 1).padStart(2, "0")}-${String(row.to.getDate()).padStart(2, "0")}`;
+      const businessEnd = new Date(`${endKey}T23:59:59.999-03:00`);
+      const time = operationTime(
+        deliveries,
+        journeys,
+        range ? new Date(Math.max(businessStart.getTime(), range.from.getTime())) : businessStart,
+        range ? new Date(Math.min(businessEnd.getTime(), range.to.getTime())) : businessEnd,
+        now,
+      );
+      const totalHours = time.totalMin / 60;
+      return {
+        ...row,
+        workedMin: time.deliveryMin,
+        totalMin: time.totalMin,
+        journeyMin: time.journeyMin,
+        unassignedMin: time.unassignedMin,
+        pauseMin: time.pauseMin,
+        totalCost,
+        profit,
+        revenuePerKm: row.distance > 0 ? row.revenue / row.distance : 0,
+        profitPerHour: totalHours > 0 ? profit / totalHours : 0,
+        costPerKm: row.distance > 0 ? totalCost / row.distance : 0,
+      };
+    })
+    .sort((a, b) => b.from.getTime() - a.from.getTime());
+}
+
 export function summarize(
   deliveries: Delivery[],
   expenses: Expense[],
@@ -207,8 +426,8 @@ export function summarize(
   cpk: number,
 ): Summary {
   const revenue = deliveries.reduce((s, d) => s + Number(d.earnings) + Number(d.tip), 0);
-  const distance = deliveries.reduce((s, d) => s + Number(d.distance_km), 0);
-  const workedMin = deliveries.reduce((s, d) => s + Number(d.duration_min), 0);
+  const distance = deliveries.reduce((s, d) => s + recordedDistanceKm(d.distance_km), 0);
+  const workedMin = deliveries.reduce((s, d) => s + deliveryMinutes(d), 0);
   const idleMin = deliveries.reduce((s, d) => s + Number(d.idle_min), 0);
   const fuelCost = distance * cpk;
   const otherCost = expenses.reduce((s, e) => s + Number(e.amount), 0);
@@ -284,18 +503,24 @@ export function summarizeOperational(
   };
 }
 
+export function savedRevenueGoal(goals: Goal[], date = new Date()) {
+  const key = monthKey(date);
+  return [...goals]
+    .filter((goal) => goal.month.slice(0, 7) <= key)
+    .sort((a, b) => b.month.localeCompare(a.month))[0];
+}
+
 export function currentRevenueTarget(
   goals: Goal[],
   profile: Profile | null | undefined,
   date = new Date(),
 ) {
-  const key = monthKey(date);
-  const monthlyGoal = goals.find((g) => g.month.slice(0, 7) === key);
-  return Number(monthlyGoal?.revenue_target ?? 0) || Number(profile?.monthly_goal ?? 0);
+  const monthlyGoal = savedRevenueGoal(goals, date);
+  return monthlyGoal ? Number(monthlyGoal.revenue_target) : Number(profile?.monthly_goal ?? 0);
 }
 
 export function adaptiveDailyRevenueGoal(input: {
-  deliveries: Delivery[];
+  deliveries: Pick<Delivery, "occurred_at" | "earnings" | "tip" | "status">[];
   goals: Goal[];
   profile: Profile | null | undefined;
   date?: Date;
@@ -305,28 +530,60 @@ export function adaptiveDailyRevenueGoal(input: {
   const monthTarget = currentRevenueTarget(goals, profile, date);
   const manualDailyGoal = Number(profile?.daily_goal ?? 0);
 
+  const emptyPlan = {
+    target: manualDailyGoal,
+    monthTarget: 0,
+    revenueBeforeToday: 0,
+    remainingBeforeToday: 0,
+    remainingDaysIncludingToday: 0,
+    usesWorkPattern: false,
+    isPlannedWorkday: true,
+    isAdjusted: false,
+  };
+
   if (monthTarget <= 0) {
-    return {
-      target: manualDailyGoal,
-      monthTarget: 0,
-      revenueBeforeToday: 0,
-      remainingBeforeToday: 0,
-      remainingDaysIncludingToday: 0,
-      isAdjusted: false,
-    };
+    return emptyPlan;
   }
 
   const monthStart = new Date(date.getFullYear(), date.getMonth(), 1);
   const todayStart = startOfDay(date);
-  const daysInMonth = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
-  const remainingDaysIncludingToday = Math.max(1, daysInMonth - date.getDate() + 1);
   const revenueBeforeToday = deliveries
     .filter((d) => {
-      const occurred = new Date(d.occurred_at);
+      const occurred = operationalDate(d.occurred_at);
       return occurred >= monthStart && occurred < todayStart;
     })
     .reduce((sum, d) => sum + Number(d.earnings) + Number(d.tip), 0);
   const remainingBeforeToday = Math.max(0, monthTarget - revenueBeforeToday);
+
+  // Aprende a rotina usando os últimos 56 dias anteriores ao mês atual. O padrão
+  // só é aplicado quando há histórico suficiente para não penalizar novos usuários.
+  const historyStart = new Date(monthStart);
+  historyStart.setDate(historyStart.getDate() - 56);
+  const workedDates = new Map<string, number>();
+  for (const delivery of deliveries) {
+    const occurred = operationalDate(delivery.occurred_at);
+    if (occurred < historyStart || occurred >= monthStart) continue;
+    const key = `${occurred.getFullYear()}-${occurred.getMonth()}-${occurred.getDate()}`;
+    workedDates.set(key, occurred.getDay());
+  }
+
+  const usesWorkPattern = workedDates.size >= 8;
+  const weekdayFrequency = new Map<number, number>();
+  for (const weekday of workedDates.values()) {
+    weekdayFrequency.set(weekday, (weekdayFrequency.get(weekday) ?? 0) + 1);
+  }
+  const plannedWeekdays = new Set(
+    [...weekdayFrequency.entries()]
+      .filter(([, activeDays]) => activeDays >= 2)
+      .map(([weekday]) => weekday),
+  );
+  const effectivePattern = usesWorkPattern && plannedWeekdays.size > 0;
+  const monthEnd = new Date(date.getFullYear(), date.getMonth() + 1, 0);
+  let remainingDaysIncludingToday = 0;
+  for (const cursor = startOfDay(date); cursor <= monthEnd; cursor.setDate(cursor.getDate() + 1)) {
+    if (!effectivePattern || plannedWeekdays.has(cursor.getDay())) remainingDaysIncludingToday += 1;
+  }
+  remainingDaysIncludingToday = Math.max(1, remainingDaysIncludingToday);
   const adjustedTarget = remainingBeforeToday / remainingDaysIncludingToday;
 
   return {
@@ -335,7 +592,121 @@ export function adaptiveDailyRevenueGoal(input: {
     revenueBeforeToday,
     remainingBeforeToday,
     remainingDaysIncludingToday,
+    usesWorkPattern: effectivePattern,
+    isPlannedWorkday: !effectivePattern || plannedWeekdays.has(date.getDay()),
     isAdjusted: manualDailyGoal > 0 ? Math.abs(adjustedTarget - manualDailyGoal) >= 0.01 : true,
+  };
+}
+
+export type GoalPerformanceAnalysis = {
+  currentRevenue: number;
+  projectedRevenue: number;
+  previousAverageRevenue: number;
+  changeVsPreviousPercent: number | null;
+  bestWeekday: string | null;
+  bestWeekdayAverage: number;
+  suggestedRevenueTarget: number;
+  completedMonths: number;
+  suggestionBasis: "history" | "current" | "combined" | "insufficient";
+  currentActiveDays: number;
+};
+
+const WEEKDAY_LABELS = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"];
+
+/** Analisa somente meses civis concluídos e mantém o mês atual isolado na virada. */
+export function goalPerformanceAnalysis(
+  deliveries: Delivery[],
+  date = new Date(),
+): GoalPerformanceAnalysis {
+  const currentKey = monthKey(date);
+  const currentMonthDeliveries = deliveries.filter(
+    (delivery) =>
+      monthKey(operationalDate(delivery.occurred_at)) === currentKey &&
+      operationalDate(delivery.occurred_at).getTime() <= date.getTime(),
+  );
+  const currentRevenue = currentMonthDeliveries.reduce(
+    (sum, delivery) => sum + Number(delivery.earnings) + Number(delivery.tip),
+    0,
+  );
+  const elapsedDays = Math.max(1, date.getDate());
+  const daysInCurrentMonth = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+  const projectedRevenue = (currentRevenue / elapsedDays) * daysInCurrentMonth;
+
+  const revenueByCompletedMonth = new Map<string, number>();
+  const weekdayRevenue = new Map<number, { revenue: number; activeDates: Set<string> }>();
+  for (const delivery of deliveries) {
+    const occurred = operationalDate(delivery.occurred_at);
+    const key = monthKey(occurred);
+    if (key >= currentKey) continue;
+    const revenue = Number(delivery.earnings) + Number(delivery.tip);
+    revenueByCompletedMonth.set(key, (revenueByCompletedMonth.get(key) ?? 0) + revenue);
+    const weekday = occurred.getDay();
+    const item = weekdayRevenue.get(weekday) ?? { revenue: 0, activeDates: new Set<string>() };
+    item.revenue += revenue;
+    item.activeDates.add(`${occurred.getFullYear()}-${occurred.getMonth()}-${occurred.getDate()}`);
+    weekdayRevenue.set(weekday, item);
+  }
+
+  const recentMonths = [...revenueByCompletedMonth.entries()]
+    .filter(([, revenue]) => revenue > 0)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .slice(-3);
+  const previousAverageRevenue = recentMonths.length
+    ? recentMonths.reduce((sum, [, revenue]) => sum + revenue, 0) / recentMonths.length
+    : 0;
+  const comparisonRevenue = projectedRevenue || currentRevenue;
+  const changeVsPreviousPercent =
+    previousAverageRevenue > 0
+      ? ((comparisonRevenue - previousAverageRevenue) / previousAverageRevenue) * 100
+      : null;
+
+  const bestWeekdayEntry = [...weekdayRevenue.entries()]
+    .map(([weekday, item]) => ({
+      weekday,
+      average: item.activeDates.size ? item.revenue / item.activeDates.size : 0,
+    }))
+    .sort((a, b) => b.average - a.average)[0];
+  const targetMonthDays = daysInCurrentMonth;
+  const historicalDailyAverage = recentMonths.length
+    ? recentMonths.reduce((sum, [key, revenue]) => {
+        const [year, month] = key.split("-").map(Number);
+        const days = new Date(year ?? date.getFullYear(), month ?? 1, 0).getDate();
+        return sum + revenue / days;
+      }, 0) / recentMonths.length
+    : 0;
+
+  const currentActiveDays = new Set(
+    currentMonthDeliveries.map((d) => {
+      const at = operationalDate(d.occurred_at);
+      return `${at.getFullYear()}-${at.getMonth()}-${at.getDate()}`;
+    }),
+  ).size;
+  const enoughCurrentData = currentActiveDays >= 8 && elapsedDays >= 8;
+  const historicalProjection = historicalDailyAverage * targetMonthDays;
+  const suggestionBasis = enoughCurrentData
+    ? historicalProjection > 0
+      ? "combined"
+      : "current"
+    : historicalProjection > 0
+      ? "history"
+      : "insufficient";
+  const feasibleRevenue = enoughCurrentData
+    ? historicalProjection > 0
+      ? (historicalProjection + projectedRevenue) / 2
+      : projectedRevenue
+    : historicalProjection;
+
+  return {
+    currentRevenue,
+    projectedRevenue,
+    previousAverageRevenue,
+    changeVsPreviousPercent,
+    bestWeekday: bestWeekdayEntry ? (WEEKDAY_LABELS[bestWeekdayEntry.weekday] ?? null) : null,
+    bestWeekdayAverage: bestWeekdayEntry?.average ?? 0,
+    suggestedRevenueTarget: Math.round(feasibleRevenue),
+    suggestionBasis,
+    currentActiveDays,
+    completedMonths: recentMonths.length,
   };
 }
 
@@ -344,7 +715,7 @@ export function byApp(deliveries: Delivery[], cpk: number) {
   for (const d of deliveries) {
     const cur = map.get(d.app_name) ?? { app: d.app_name, revenue: 0, km: 0, count: 0 };
     cur.revenue += Number(d.earnings) + Number(d.tip);
-    cur.km += Number(d.distance_km);
+    cur.km += recordedDistanceKm(d.distance_km);
     cur.count += 1;
     map.set(d.app_name, cur);
   }
@@ -366,7 +737,7 @@ export function byMonth(deliveries: Delivery[], expenses: Expense[], cpk: number
   for (const d of deliveries) {
     const cur = ensure(monthKey(new Date(d.occurred_at)));
     cur.revenue += Number(d.earnings) + Number(d.tip);
-    cur.km += Number(d.distance_km);
+    cur.km += recordedDistanceKm(d.distance_km);
     cur.count += 1;
   }
 
@@ -409,7 +780,7 @@ export function byMonthRecordedCosts(
   for (const delivery of deliveries) {
     const current = ensure(monthKey(new Date(delivery.occurred_at)));
     current.revenue += Number(delivery.earnings) + Number(delivery.tip);
-    current.km += Number(delivery.distance_km);
+    current.km += recordedDistanceKm(delivery.distance_km);
     current.count += 1;
   }
   for (const expense of expenses) {
@@ -456,6 +827,7 @@ export function monthRange(offset = 0, now = new Date()) {
 }
 
 export function periodRange(period: Period, now = new Date()) {
+  if (period.key === "7") return calendarWeekRange(now);
   if (period.monthOffset !== null) {
     const { from, to } = monthRange(period.monthOffset, now);
     // Mês atual não deve projetar datas futuras no filtro.

@@ -1,16 +1,94 @@
-import { useCallback, useEffect } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { activeJourneyReader } from "./active-journey-read";
+import { useAuth, authStore } from "@/hooks/useAuth";
+import {
+  listScope,
+  cacheInsertedRow,
+  cacheRemovedRow,
+  type ListRange,
+  type ListScope,
+} from "./delivery-scope";
+import { loadAllPages } from "./list-pages";
+import type { AppChallenge } from "./app-challenges";
+import { useEffect } from "react";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 import { enqueueInsert, isOffline } from "@/lib/offline-queue";
+import type { WorkJourney } from "./operation-time";
 
 // Cliente sem tipagem de schema para tabelas acessadas de forma dinâmica.
 const db = supabase as unknown as SupabaseClient;
+
+type RealtimeListener = () => void;
+
+type SharedRealtimeSubscription = {
+  channel: ReturnType<SupabaseClient["channel"]>;
+  listeners: Set<RealtimeListener>;
+  removalTimer: ReturnType<typeof setTimeout> | undefined;
+  notificationTimer: ReturnType<typeof setTimeout> | undefined;
+};
+
+const realtimeSubscriptions = new Map<string, SharedRealtimeSubscription>();
+
+function subscribeToTable(table: string, userId: string, listener: RealtimeListener) {
+  const subscriptionKey = `${table}:${userId}`;
+  let subscription = realtimeSubscriptions.get(subscriptionKey);
+
+  if (!subscription) {
+    const listeners = new Set<RealtimeListener>();
+    const uniqueChannelName = `${table}-live-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const notify = () => {
+      const current = realtimeSubscriptions.get(subscriptionKey);
+      if (!current || current.notificationTimer) return;
+      current.notificationTimer = setTimeout(() => {
+        current.notificationTimer = undefined;
+        listeners.forEach((listener) => listener());
+      }, 250);
+    };
+    const filter = `${table === "profiles" ? "id" : "user_id"}=eq.${userId}`;
+    const channel = supabase
+      .channel(uniqueChannelName)
+      .on("postgres_changes", { event: "INSERT", schema: "public", table, filter }, notify)
+      .on("postgres_changes", { event: "UPDATE", schema: "public", table, filter }, notify)
+      // Supabase cannot filter DELETE events; keep deletion invalidation working across devices.
+      .on("postgres_changes", { event: "DELETE", schema: "public", table }, notify)
+      .subscribe();
+
+    subscription = { channel, listeners, removalTimer: undefined, notificationTimer: undefined };
+    realtimeSubscriptions.set(subscriptionKey, subscription);
+  }
+
+  if (subscription.removalTimer) {
+    clearTimeout(subscription.removalTimer);
+    subscription.removalTimer = undefined;
+  }
+
+  subscription.listeners.add(listener);
+
+  return () => {
+    const current = realtimeSubscriptions.get(subscriptionKey);
+    if (!current) return;
+
+    current.listeners.delete(listener);
+    if (current.listeners.size > 0) return;
+
+    current.removalTimer = setTimeout(() => {
+      const latest = realtimeSubscriptions.get(subscriptionKey);
+      if (latest !== current || latest.listeners.size > 0) return;
+
+      if (latest.notificationTimer) clearTimeout(latest.notificationTimer);
+      realtimeSubscriptions.delete(subscriptionKey);
+      void supabase.removeChannel(latest.channel);
+    }, 500);
+  };
+}
 
 export type Delivery = {
   id: string;
   app_name: string;
   earnings: number;
+  gross_earnings?: number;
+  fee_percent?: number;
   tip: number;
   distance_km: number;
   duration_min: number;
@@ -22,6 +100,9 @@ export type Delivery = {
   lng: number | null;
   occurred_at: string;
   status?: "em_rota" | "concluida";
+  started_at?: string | null;
+  ended_at?: string | null;
+  estimated_duration_min?: number | null;
   stops?: DeliveryStop[];
 };
 
@@ -93,44 +174,85 @@ export type Profile = {
   monthly_goal: number | null;
 };
 
-function useList<T>(key: string, table: string, orderCol: string) {
+function useList<T>(
+  key: string,
+  table: string,
+  orderCol: string,
+  range?: ListRange,
+  select = "*",
+  live = false,
+  enabled = true,
+) {
+  const scope = range
+    ? listScope(range, orderCol, table === "expenses" || table === "maintenances")
+    : undefined;
+  const { user } = useAuth();
+  const userId = user?.id;
   const queryClient = useQueryClient();
 
   useEffect(() => {
-    const channel = supabase
-      .channel(`${table}-live`)
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table },
-        () => void queryClient.invalidateQueries({ queryKey: [key] }),
-      )
-      .subscribe();
-
-    return () => {
-      void supabase.removeChannel(channel);
-    };
-  }, [key, queryClient, table]);
+    if (!userId || !enabled) return;
+    return subscribeToTable(table, userId, () => {
+      void queryClient.invalidateQueries({ queryKey: [key] });
+    });
+  }, [enabled, key, queryClient, table, userId]);
 
   return useQuery({
-    queryKey: [key],
-    queryFn: async () => {
-      const { data, error } = await db
-        .from(table)
-        .select("*")
-        .order(orderCol, { ascending: false });
-      if (error) throw error;
-      return (data ?? []) as T[];
+    queryKey: scope ? [key, "range", scope, select] : [key],
+    enabled: Boolean(userId) && enabled,
+    queryFn: async ({ signal }) => {
+      if (table === "app_challenges") {
+        const { error } = await db.rpc("reconcile_app_challenges").abortSignal(signal);
+        if (error) throw error;
+      }
+      return loadAllPages<T>(async (from, to) => {
+        let request = db.from(table).select(select).eq("user_id", userId!);
+        request = filterScope(request, scope);
+        const { data, error } = await request
+          .order(orderCol, { ascending: false })
+          .order("id", { ascending: false })
+          .range(from, to)
+          .abortSignal(signal);
+        if (error) throw error;
+        return (data ?? []) as T[];
+      }, signal);
     },
+    staleTime: table === "apps" || table === "goals" ? 1000 * 60 * 5 : 1000 * 60,
+    // Live indicators recover missed realtime changes while the screen is visible.
+    refetchInterval: live ? 30_000 : false,
+    refetchIntervalInBackground: false,
+    refetchOnMount: live ? "always" : true,
+    refetchOnWindowFocus: live ? "always" : true,
   });
 }
 
-export const useDeliveries = () => useList<Delivery>("deliveries", "deliveries", "occurred_at");
-export const useFuelings = () => useList<Fueling>("fuelings", "fuelings", "occurred_at");
-export const useMaintenances = () =>
-  useList<Maintenance>("maintenances", "maintenances", "performed_at");
-export const useExpenses = () => useList<Expense>("expenses", "expenses", "occurred_at");
+export const useDeliveries = (range?: ListRange, live = false, enabled = true) =>
+  useList<Delivery>("deliveries", "deliveries", "occurred_at", range, "*", live, enabled);
+export type DeliveryMetric = Pick<
+  Delivery,
+  "id" | "app_name" | "earnings" | "tip" | "distance_km" | "occurred_at" | "status"
+>;
+export const useDeliveryMetrics = (range: ListRange) =>
+  useList<DeliveryMetric>(
+    "deliveries",
+    "deliveries",
+    "occurred_at",
+    range,
+    "id,app_name,earnings,tip,distance_km,occurred_at,status",
+  );
+export const useFuelings = (range?: ListRange, live = false) =>
+  useList<Fueling>("fuelings", "fuelings", "occurred_at", range, "*", live);
+export const useMaintenances = (range?: ListRange, live = false) =>
+  useList<Maintenance>("maintenances", "maintenances", "performed_at", range, "*", live);
+export const useExpenses = (range?: ListRange, live = false) =>
+  useList<Expense>("expenses", "expenses", "occurred_at", range, "*", live);
+export const useAppChallenges = () =>
+  useList<AppChallenge>("app_challenges", "app_challenges", "starts_at");
+
 export const useGoals = () => useList<Goal>("goals", "goals", "month");
 export const useApps = () => useList<App>("apps", "apps", "name");
+export const useJourneys = (range?: ListRange, live = false) =>
+  useList<WorkJourney>("work_journeys", "work_journeys", "started_at", range, "*", live);
 
 export const useInsertApp = () => useInsert<{ name: string; fee_percent: number }>("apps", "apps");
 
@@ -153,33 +275,35 @@ export function useUpdate<T extends Record<string, unknown>>(table: string, key:
 export const useUpdateApp = () => useUpdate<{ fee_percent: number }>("apps", "apps");
 
 export function useProfile(enabled = true) {
+  const { user } = useAuth();
+  const userId = user?.id;
+  const active = enabled && Boolean(userId);
   const queryClient = useQueryClient();
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!active || !userId) return;
 
-    const channel = supabase
-      .channel("profile-live")
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "profiles" },
-        () => void queryClient.invalidateQueries({ queryKey: ["profile"] }),
-      )
-      .subscribe();
-
-    return () => {
-      void supabase.removeChannel(channel);
-    };
-  }, [enabled, queryClient]);
+    return subscribeToTable("profiles", userId, () => {
+      void queryClient.invalidateQueries({ queryKey: ["profile"] });
+    });
+  }, [active, userId, queryClient]);
 
   return useQuery({
     queryKey: ["profile"],
-    enabled,
-    queryFn: async () => {
-      const { data, error } = await db.from("profiles").select("*").maybeSingle();
+    enabled: active,
+    queryFn: async ({ signal }) => {
+      const { data, error } = await db
+        .from("profiles")
+        .select("*")
+        .eq("id", userId!)
+        .abortSignal(signal)
+        .maybeSingle();
       if (error) throw error;
       return data as Profile | null;
     },
+    staleTime: 1000 * 60 * 5,
+    refetchOnMount: true,
+    refetchOnWindowFocus: true,
   });
 }
 
@@ -200,68 +324,25 @@ async function insertOne(
 export function useInsert<T extends Record<string, unknown>>(table: string, key: string) {
   const qc = useQueryClient();
   return useMutation({
+    // The mutation itself handles offline persistence; do not pause before enqueueing.
+    networkMode: "always",
     mutationFn: async (values: T) => {
-      // getSession lê o token localmente — evita o round-trip network de getUser() a cada toque.
-      const { data: auth } = await supabase.auth.getSession();
-      if (!auth.session?.user) throw new Error("Sessão expirada. Entre novamente para salvar.");
-      const payload = { ...values, user_id: auth.session.user.id };
+      const auth = isOffline()
+        ? { user: (await supabase.auth.getSession()).data.session?.user ?? null }
+        : (await supabase.auth.getUser()).data;
+      if (!auth.user) throw new Error("Sessão expirada. Entre novamente para salvar.");
+      const payload = { ...values, user_id: auth.user.id };
 
       if (isOffline()) {
-        const queued = await enqueueInsert(table, key, payload, auth.session.user.id);
-        return { id: queued.id, occurred_at: queued.createdAt, ...payload };
+        const queued = await enqueueInsert(table, key, payload, auth.user.id);
+        return { occurred_at: queued.createdAt, ...queued.values };
       }
 
-      return insertOne(table, payload);
-    },
-    onMutate: async (values: T) => {
-      await qc.cancelQueries({ queryKey: [key] });
-      const previous = qc.getQueryData<Record<string, unknown>[]>([key]);
-      const draft = {
-        ...values,
-        id: `pending-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        occurred_at: new Date().toISOString(),
-      };
-      qc.setQueryData<Record<string, unknown>[]>([key], (old = []) => [draft, ...old]);
-      return { previous, draftId: draft.id };
-    },
-    onError: (_err, _values, ctx) => {
-      if (ctx?.previous) qc.setQueryData([key], ctx.previous);
-    },
-    onSuccess: (created, _values, ctx) => {
-      const sameShape =
-        !!ctx &&
-        created["id"] === ctx.draftId; // offline: já usamos o rascunho como registro final
-      qc.setQueryData<Record<string, unknown>[]>([key], (old = []) =>
-        old.map((item) => (item["id"] === ctx?.draftId ? created : item)),
-      );
-      // Sem round-trip extra: os dados reais já chegaram pelo INSERT ... RETURNING e pela
-      // assinatura realtime da tabela. Só revalidamos se o servidor divergiu do rascunho.
-      if (!sameShape) void qc.invalidateQueries({ queryKey: [key] });
-    },
-  });
-}
-
-/**
- * Forma mais ágil de registrar várias entregas de uma vez: um único INSERT em lote
- * (batch) com RETURNING, atualização otimista da lista e falha revertida automaticamente.
- */
-export function useInsertMany<T extends Record<string, unknown>>(table: string, key: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: async (rows: T[]) => {
-      const { data: auth } = await supabase.auth.getSession();
-      if (!auth.session?.user) throw new Error("Sessão expirada. Entre novamente para salvar.");
-      const userId = auth.session.user.id;
-      const payloads = rows.map((values) => ({ ...values, user_id: userId }));
-
-      if (isOffline()) {
-        const queued = await Promise.all(
-          payloads.map((payload) => enqueueInsert(table, key, payload, userId)),
-        );
-        return queued.map((q) => ({ id: q.id, occurred_at: q.createdAt, ...q.values }));
-      }
-
-      const { data, error } = await db.from(table).insert(payloads).select("*");
+      const write =
+        table === "work_journeys"
+          ? db.from(table).upsert(payload, { onConflict: "id" })
+          : db.from(table).insert(payload);
+      const { data, error } = await write.select("*").single();
       if (error) throw error;
       return (data ?? []) as Record<string, unknown>[];
     },
@@ -280,15 +361,10 @@ export function useInsertMany<T extends Record<string, unknown>>(table: string, 
     onError: (_err, _rows, ctx) => {
       if (ctx?.previous) qc.setQueryData([key], ctx.previous);
     },
-    onSuccess: (created, _rows, ctx) => {
-      const byDraft = new Map<string, Record<string, unknown>>();
-      (ctx?.draftIds ?? []).forEach((id, i) => {
-        if (created[i]) byDraft.set(id, created[i]);
-      });
-      qc.setQueryData<Record<string, unknown>[]>([key], (old = []) =>
-        old.map((item) => byDraft.get(item["id"] as string) ?? item),
-      );
-      void qc.invalidateQueries({ queryKey: [key] });
+    onSuccess: async (created) => {
+      if (created["user_id"] !== authStore.getSnapshot().session?.user.id) return;
+      cacheInsertedRow(qc, key, created);
+      await qc.invalidateQueries({ queryKey: [key] });
     },
   });
 }
@@ -331,11 +407,7 @@ export function useRemove(table: string, key: string) {
       if (error) throw error;
     },
     onSuccess: async (_data, removedId) => {
-      qc.setQueryData([key], (old: unknown) =>
-        ((old as Record<string, unknown>[] | undefined) ?? []).filter(
-          (item) => item["id"] !== removedId,
-        ),
-      );
+      cacheRemovedRow(qc, key, removedId);
       await qc.invalidateQueries({ queryKey: [key] });
     },
   });
@@ -356,5 +428,121 @@ export function useUpsertProfile() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["profile"] });
     },
+  });
+}
+
+export function filterScope<
+  T extends {
+    gte: (field: string, value: string) => T;
+    lte: (field: string, value: string) => T;
+    or: (value: string) => T;
+  },
+>(request: T, scope?: ListScope): T {
+  if (!scope) return request;
+  if (scope.mode === "journey-overlap" && scope.from && scope.to)
+    return request.lte("started_at", scope.to).or(`ended_at.gte.${scope.from},ended_at.is.null`);
+  if (scope.mode === "delivery-overlap" && scope.from && scope.to)
+    return request.or(
+      `and(occurred_at.gte.${scope.from},occurred_at.lte.${scope.to}),and(started_at.lte.${scope.to},or(ended_at.gte.${scope.from},status.eq.em_rota)),and(started_at.is.null,occurred_at.lte.${scope.to},or(ended_at.gte.${scope.from},status.eq.em_rota))`,
+    );
+  if (scope.from) request = request.gte(scope.field, scope.from);
+  if (scope.to) request = request.lte(scope.field, scope.to);
+  return request;
+}
+
+export function useDeliveryHistory(range: ListRange) {
+  const { user } = useAuth();
+  const qc = useQueryClient();
+  const userId = user?.id;
+  const scope = listScope(range);
+  useEffect(() => {
+    if (!userId) return;
+    return subscribeToTable("deliveries", userId, () => {
+      void qc.invalidateQueries({ queryKey: ["deliveries"] });
+    });
+  }, [userId, qc]);
+  return useInfiniteQuery({
+    queryKey: ["deliveries", "history", scope],
+    enabled: Boolean(userId),
+    initialPageParam: 0,
+    queryFn: async ({ pageParam, signal }) => {
+      const request = filterScope(
+        db
+          .from("deliveries")
+          .select("*", pageParam === 0 ? { count: "exact" } : {})
+          .eq("user_id", userId!),
+        scope,
+      );
+      const { data, error, count } = await request
+        .order("occurred_at", { ascending: false })
+        .order("id", { ascending: false })
+        .range(pageParam, pageParam + 19)
+        .abortSignal(signal);
+      if (error) throw error;
+      const rows = (data ?? []) as Delivery[];
+      return { rows, total: count, next: rows.length === 20 ? pageParam + 20 : null };
+    },
+    getNextPageParam: (last) => last.next ?? undefined,
+    staleTime: 60_000,
+  });
+}
+
+export function useRecentDeliveryValues(app = "") {
+  const { user } = useAuth();
+  return useQuery({
+    queryKey: ["deliveries", "recent", { app, status: "concluida" }],
+    enabled: Boolean(user),
+    staleTime: 60_000,
+    queryFn: async ({ signal }) => {
+      let request = db
+        .from("deliveries")
+        .select(
+          "id,app_name,gross_earnings,earnings,fee_percent,payment_method,occurred_at,ended_at,status",
+        )
+        .eq("user_id", user!.id)
+        .eq("status", "concluida");
+      if (app) request = request.eq("app_name", app);
+      const { data, error } = await request
+        .order("occurred_at", { ascending: false })
+        .limit(20)
+        .abortSignal(signal);
+      if (error) throw error;
+      return data as Pick<
+        Delivery,
+        | "id"
+        | "app_name"
+        | "gross_earnings"
+        | "earnings"
+        | "fee_percent"
+        | "payment_method"
+        | "occurred_at"
+        | "ended_at"
+        | "status"
+      >[];
+    },
+  });
+}
+
+/** Read-only observer: dashboards must not start GPS capture merely to read another device's journey. */
+export function useActiveWorkJourney(enabled = true) {
+  const { user } = useAuth();
+  const userId = user?.id;
+  const qc = useQueryClient();
+  const queryKey = ["active-work-journey", userId];
+  useEffect(() => {
+    if (!userId || !enabled) return;
+    return subscribeToTable("active_work_journeys", userId, () => {
+      void qc.invalidateQueries({ queryKey: ["active-work-journey", userId] });
+    });
+  }, [userId, enabled, qc]);
+  return useQuery({
+    queryKey,
+    enabled: Boolean(userId) && enabled,
+    queryFn: ({ signal }) => activeJourneyReader.read(userId!, signal),
+    staleTime: 10_000,
+    // Realtime already invalidates on change; polling is only a safety net.
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
   });
 }

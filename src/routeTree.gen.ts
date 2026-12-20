@@ -19,6 +19,8 @@ import { Route as ManutencaoRouteImport } from './routes/manutencao'
 import { Route as MetasRouteImport } from './routes/metas'
 import { Route as RelatoriosRouteImport } from './routes/relatorios'
 import { Route as ScannerRouteImport } from './routes/scanner'
+import { Route as ApiPublicGpsRouteImport } from './routes/api/public/gps'
+import { Route as ApiPublicGpsFinishRouteImport } from './routes/api/public/gps/finish'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -70,6 +72,16 @@ const ScannerRoute = ScannerRouteImport.update({
   path: '/scanner',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiPublicGpsRoute = ApiPublicGpsRouteImport.update({
+  id: '/api/public/gps',
+  path: '/api/public/gps',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPublicGpsFinishRoute = ApiPublicGpsFinishRouteImport.update({
+  id: '/finish',
+  path: '/finish',
+  getParentRoute: () => ApiPublicGpsRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -82,6 +94,8 @@ export interface FileRoutesByFullPath {
   '/metas': typeof MetasRoute
   '/relatorios': typeof RelatoriosRoute
   '/scanner': typeof ScannerRoute
+  '/api/public/gps': typeof ApiPublicGpsRouteWithChildren
+  '/api/public/gps/finish': typeof ApiPublicGpsFinishRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -94,6 +108,8 @@ export interface FileRoutesByTo {
   '/metas': typeof MetasRoute
   '/relatorios': typeof RelatoriosRoute
   '/scanner': typeof ScannerRoute
+  '/api/public/gps': typeof ApiPublicGpsRouteWithChildren
+  '/api/public/gps/finish': typeof ApiPublicGpsFinishRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -107,6 +123,8 @@ export interface FileRoutesById {
   '/metas': typeof MetasRoute
   '/relatorios': typeof RelatoriosRoute
   '/scanner': typeof ScannerRoute
+  '/api/public/gps': typeof ApiPublicGpsRouteWithChildren
+  '/api/public/gps/finish': typeof ApiPublicGpsFinishRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -121,6 +139,8 @@ export interface FileRouteTypes {
     | '/metas'
     | '/relatorios'
     | '/scanner'
+    | '/api/public/gps'
+    | '/api/public/gps/finish'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -133,6 +153,8 @@ export interface FileRouteTypes {
     | '/metas'
     | '/relatorios'
     | '/scanner'
+    | '/api/public/gps'
+    | '/api/public/gps/finish'
   id:
     | '__root__'
     | '/'
@@ -145,6 +167,8 @@ export interface FileRouteTypes {
     | '/metas'
     | '/relatorios'
     | '/scanner'
+    | '/api/public/gps'
+    | '/api/public/gps/finish'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -158,6 +182,7 @@ export interface RootRouteChildren {
   MetasRoute: typeof MetasRoute
   RelatoriosRoute: typeof RelatoriosRoute
   ScannerRoute: typeof ScannerRoute
+  ApiPublicGpsRoute: typeof ApiPublicGpsRouteWithChildren
 }
 
 declare module '@tanstack/react-router' {
@@ -232,8 +257,34 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ScannerRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/gps': {
+      id: '/api/public/gps'
+      path: '/api/public/gps'
+      fullPath: '/api/public/gps'
+      preLoaderRoute: typeof ApiPublicGpsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/public/gps/finish': {
+      id: '/api/public/gps/finish'
+      path: '/finish'
+      fullPath: '/api/public/gps/finish'
+      preLoaderRoute: typeof ApiPublicGpsFinishRouteImport
+      parentRoute: typeof ApiPublicGpsRoute
+    }
   }
 }
+
+interface ApiPublicGpsRouteChildren {
+  ApiPublicGpsFinishRoute: typeof ApiPublicGpsFinishRoute
+}
+
+const ApiPublicGpsRouteChildren: ApiPublicGpsRouteChildren = {
+  ApiPublicGpsFinishRoute: ApiPublicGpsFinishRoute,
+}
+
+const ApiPublicGpsRouteWithChildren = ApiPublicGpsRoute._addFileChildren(
+  ApiPublicGpsRouteChildren,
+)
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
@@ -246,6 +297,7 @@ const rootRouteChildren: RootRouteChildren = {
   MetasRoute: MetasRoute,
   RelatoriosRoute: RelatoriosRoute,
   ScannerRoute: ScannerRoute,
+  ApiPublicGpsRoute: ApiPublicGpsRouteWithChildren,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

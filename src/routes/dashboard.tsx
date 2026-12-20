@@ -1,10 +1,21 @@
+import { deliveryLearningPeriod } from "@/lib/delivery-scope";
+import { BonusIncome } from "@/components/BonusIncome";
+import { bonusTotal, addBonusIncome } from "@/lib/app-challenges";
+import { useAppChallenges } from "@/lib/data";
+import { BrandSpinner } from "@/components/BrandLoader";
 import { createFileRoute } from "@tanstack/react-router";
 import { Suspense, lazy, useMemo, useState } from "react";
 
 const RevenueAreaChart = lazy(() => import("@/components/charts/RevenueAreaChart"));
-import { Banknote, Fuel, Gauge, Timer, TrendingUp } from "lucide-react";
+import { Banknote, RefreshCw, Gauge, Timer, TrendingUp } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
+import { OperationTimeStats } from "@/components/OperationTimeStats";
+import { useOperationTime } from "@/lib/use-operation-time";
 import { EmptyState, SectionCard, StatCard } from "@/components/ui-kit";
+import { AppPerformance } from "@/components/AppPerformance";
+const AppComparison = lazy(() =>
+  import("@/components/AppComparison").then((m) => ({ default: m.AppComparison })),
+);
 import { SmartAlerts } from "@/components/SmartAlerts";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,7 +31,6 @@ import { useGoalCelebrations } from "@/lib/celebrate";
 import { useSmartAlerts } from "@/lib/alerts";
 import {
   adaptiveDailyRevenueGoal,
-  byApp,
   costPerKm,
   endOfDay,
   heatmap,
@@ -60,7 +70,7 @@ export const Route = createFileRoute("/dashboard")({
 
 const RANGES = [
   { key: "1", label: "Hoje", days: 1, monthOffset: null },
-  { key: "7", label: "7 dias", days: 7, monthOffset: null },
+  { key: "7", label: "Semanal", days: 7, monthOffset: null },
   { key: "month", label: "Mês atual", days: 0, monthOffset: 0 },
   { key: "prev-month", label: "Mês anterior", days: 0, monthOffset: -1 },
 ] as const;
@@ -69,11 +79,25 @@ const WEEKDAYS = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
 
 function Dashboard() {
   const now = useCalendarNow();
-  const [range, setRange] = useState<(typeof RANGES)[number]>(RANGES[0]);
-  const deliveries = useDeliveries();
+  const [range, setRange] = useState<(typeof RANGES)[number]>(RANGES[1]);
+  const challenges = useAppChallenges();
+  const { from, to } = useMemo(() => periodRange(range, now), [now, range]);
+  const deliveryWindow = useMemo(() => {
+    const learning = deliveryLearningPeriod(now);
+    return {
+      from: new Date(Math.min(from.getTime(), learning.from!.getTime())),
+      to: new Date(Math.max(to.getTime(), learning.to!.getTime())),
+      overlap: true,
+    };
+  }, [from, to, now]);
+  const deliveries = useDeliveries(deliveryWindow);
   const fuelings = useFuelings();
   const expenses = useExpenses();
   const maintenances = useMaintenances();
+  const liveCosts = to.getTime() >= Date.now();
+  const costFuelings = useFuelings({ from, to }, liveCosts);
+  const costExpenses = useExpenses({ from, to }, liveCosts);
+  const costMaintenances = useMaintenances({ from, to }, liveCosts);
   const profile = useProfile();
   const goals = useGoals();
 
@@ -87,38 +111,30 @@ function Dashboard() {
     () => maintenanceReservePerKm(maintenancesData),
     [maintenancesData],
   );
-  const { from, to } = useMemo(() => {
-    if (range.monthOffset !== null) {
-      const { from: mFrom, to: mTo } = monthRange(range.monthOffset, now);
-      return { from: mFrom, to: range.monthOffset === 0 ? endOfDay(now) : mTo };
-    }
-    return {
-      from: startOfDay(new Date(now.getTime() - (range.days - 1) * 86400000)),
-      to: endOfDay(now),
-    };
-  }, [now, range.days, range.monthOffset]);
+  const time = useOperationTime(from, to);
+  const todayTime = useOperationTime(startOfDay(now), endOfDay(now));
 
   const periodDeliveries = useMemo(
     () => deliveriesData.filter((d) => inRange(d.occurred_at, from, to)),
     [deliveriesData, from, to],
   );
   const periodExpenses = useMemo(
-    () => expensesData.filter((e) => inRange(e.occurred_at, from, to)),
-    [expensesData, from, to],
+    () => (costExpenses.data ?? []).filter((e) => inRange(e.occurred_at, from, to)),
+    [costExpenses.data, from, to],
   );
   const periodMaint = useMemo(
-    () => maintenancesData.filter((m) => inRange(m.performed_at, from, to)),
-    [maintenancesData, from, to],
+    () => (costMaintenances.data ?? []).filter((m) => inRange(m.performed_at, from, to)),
+    [costMaintenances.data, from, to],
   );
   const periodFuelings = useMemo(
-    () => fuelingsData.filter((f) => inRange(f.occurred_at, from, to)),
-    [fuelingsData, from, to],
+    () => (costFuelings.data ?? []).filter((f) => inRange(f.occurred_at, from, to)),
+    [costFuelings.data, from, to],
   );
-  const cash = useMemo(
+  const cashBase = useMemo(
     () => summarizeRecordedCosts(periodDeliveries, periodExpenses, periodMaint, periodFuelings),
     [periodDeliveries, periodExpenses, periodFuelings, periodMaint],
   );
-  const s = useMemo(
+  const summaryBase = useMemo(
     () =>
       summarizeOperational(periodDeliveries, expensesData, cpk, maintenanceReserve.costPerKm, {
         from,
@@ -128,22 +144,34 @@ function Dashboard() {
       }),
     [periodDeliveries, expensesData, cpk, maintenanceReserve, from, to],
   );
+  const bonusIncome = bonusTotal(challenges.data ?? [], from, to);
+  const cash = addBonusIncome(cashBase, bonusIncome);
+  const s = addBonusIncome(summaryBase, bonusIncome);
   const operationalCpk = cpk + maintenanceReserve.costPerKm;
-  const ranking = useMemo(
-    () => byApp(periodDeliveries, operationalCpk),
-    [periodDeliveries, operationalCpk],
-  );
-  const { chainKm, km: periodKm } = useChainedDistance(periodDeliveries);
-  const { grid, max } = useMemo(() => heatmap(deliveriesData), [deliveriesData]);
+  const {
+    chainKm,
+    approximate: chainApproximate,
+    partial: chainPartial,
+  } = useChainedDistance(periodDeliveries);
+  const { grid, max } = useMemo(() => heatmap(periodDeliveries), [periodDeliveries]);
 
   const series = useMemo(() => {
+    const deliveriesByDay = new Map<string, typeof deliveriesData>();
+    for (const delivery of deliveriesData) {
+      const occurred = new Date(delivery.occurred_at);
+      const key = `${occurred.getFullYear()}-${occurred.getMonth()}-${occurred.getDate()}`;
+      const bucket = deliveriesByDay.get(key) ?? [];
+      bucket.push(delivery);
+      deliveriesByDay.set(key, bucket);
+    }
     const days: { day: string; receita: number; lucro: number }[] = [];
     const cursor = startOfDay(from);
     const last = startOfDay(to);
     while (cursor.getTime() <= last.getTime()) {
       const dayFrom = startOfDay(cursor);
       const dayTo = endOfDay(cursor);
-      const dd = deliveriesData.filter((x) => inRange(x.occurred_at, dayFrom, dayTo));
+      const dayKey = `${cursor.getFullYear()}-${cursor.getMonth()}-${cursor.getDate()}`;
+      const dd = deliveriesByDay.get(dayKey) ?? [];
       const sum = summarizeOperational(dd, expensesData, cpk, maintenanceReserve.costPerKm, {
         from: dayFrom,
         to: dayTo,
@@ -160,19 +188,27 @@ function Dashboard() {
     return days;
   }, [deliveriesData, expensesData, cpk, maintenanceReserve, from, to]);
 
-  const dailyGoalPlan = adaptiveDailyRevenueGoal({
-    deliveries: deliveriesData,
-    goals: goals.data ?? [],
-    profile: profile.data,
-    date: now,
-  });
+  const dailyGoalPlan = useMemo(
+    () =>
+      adaptiveDailyRevenueGoal({
+        deliveries: deliveriesData,
+        goals: goals.data ?? [],
+        profile: profile.data,
+        date: now,
+      }),
+    [deliveriesData, goals.data, profile.data, now],
+  );
   const dailyGoal = dailyGoalPlan.target || Number(profile.data?.daily_goal ?? 200);
-  const todayRevenue = summarize(
-    deliveriesData.filter((d) => inRange(d.occurred_at, startOfDay(now), endOfDay(now))),
-    [],
-    [],
-    cpk,
-  ).revenue;
+  const todayRevenue = useMemo(
+    () =>
+      summarize(
+        deliveriesData.filter((d) => inRange(d.occurred_at, startOfDay(now), endOfDay(now))),
+        [],
+        [],
+        cpk,
+      ).revenue,
+    [deliveriesData, now, cpk],
+  );
 
   useGoalCelebrations([
     {
@@ -191,20 +227,32 @@ function Dashboard() {
     goals: goals.data ?? [],
     profile: profile.data,
     date: now,
+    operationTime: todayTime,
   });
 
+  const costsLoading =
+    costFuelings.isPending || costExpenses.isPending || costMaintenances.isPending;
+  const costsUnavailable = costFuelings.isError || costExpenses.isError || costMaintenances.isError;
+  const refreshingCosts =
+    costFuelings.isFetching || costExpenses.isFetching || costMaintenances.isFetching;
+  const refreshCosts = () => {
+    void costFuelings.refetch();
+    void costExpenses.refetch();
+    void costMaintenances.refetch();
+  };
   return (
     <AppShell
       title="Dashboard"
-      subtitle={`Custo estimado de ${brl(cpk)}/km · meta diária ${brl(dailyGoal)}${dailyGoalPlan.isAdjusted ? " (ajustada)" : ""}`}
+      subtitle="Seu desempenho no período selecionado"
       actions={
-        <div className="flex gap-1 rounded-lg bg-muted p-1">
+        <div className="flex w-full min-w-0 gap-1 overflow-x-auto rounded-lg bg-muted p-1">
           {RANGES.map((r) => (
             <Button
               key={r.key}
               size="sm"
+              aria-pressed={range.key === r.key}
               variant={range.key === r.key ? "default" : "ghost"}
-              className="h-7 px-3 text-xs"
+              className="min-h-11 shrink-0 px-3 text-xs"
               onClick={() => setRange(r)}
             >
               {r.label}
@@ -213,37 +261,75 @@ function Dashboard() {
         </div>
       }
     >
+      {(costsUnavailable || time.isError) && (
+        <div role="alert" className="mb-4 rounded-lg border border-destructive/30 p-3 text-sm">
+          Alguns dados de custos ou jornada não puderam ser carregados.{" "}
+          <Button
+            variant="outline"
+            className="min-h-11"
+            onClick={() => {
+              refreshCosts();
+              time.retry();
+            }}
+          >
+            Atualizar dados
+          </Button>
+        </div>
+      )}
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         <StatCard
           label="Receita do período"
           value={brl(s.revenue)}
-          hint={`${s.count} entregas · ${brl(s.perHour)}/hora`}
+          hint={`${s.count} entregas · ${brl(time.totalMin > 0 ? s.revenue / (time.totalMin / 60) : 0)}/hora`}
           tone="primary"
           icon={<Banknote className="size-4" />}
         />
         <StatCard
-          label="Lucro operacional"
+          label="Lucro operacional estimado"
           value={brl(s.profit)}
-          hint={`Margem ${num(s.revenue ? (s.profit / s.revenue) * 100 : 0)}%`}
+          hint={`Estimativa por km · margem ${num(s.revenue ? (s.profit / s.revenue) * 100 : 0)}%`}
           tone={s.profit >= 0 ? "success" : "destructive"}
           icon={<TrendingUp className="size-4" />}
         />
         <StatCard
-          label="Custos operacionais"
-          value={brl(s.fuelCost + s.otherCost + s.maintenanceCost)}
-          hint={`Combustível ${brl(s.fuelCost)} · reserva ${brl(s.maintenanceCost)}`}
+          label="Custos registrados"
+          value={
+            costsLoading
+              ? "Carregando…"
+              : costsUnavailable
+                ? "Indisponível"
+                : brl(cash.fuelCost + cash.otherCost + cash.maintenanceCost)
+          }
+          hint={
+            costsLoading
+              ? "Buscando abastecimentos, despesas e manutenções…"
+              : costsUnavailable
+                ? "Total indisponível. Use Atualizar dados para tentar novamente."
+                : `${range.label}: abastecimentos ${brl(cash.fuelCost)} · despesas ${brl(cash.otherCost)} · manutenção ${brl(cash.maintenanceCost)}`
+          }
           tone="destructive"
-          icon={<Fuel className="size-4" />}
+          icon={
+            <Button
+              variant="ghost"
+              size="icon"
+              className="min-h-11 min-w-11"
+              aria-label="Atualizar custos registrados"
+              title="Atualizar custos registrados"
+              disabled={refreshingCosts}
+              onClick={refreshCosts}
+            >
+              <RefreshCw className={refreshingCosts ? "size-4 animate-spin" : "size-4"} />
+            </Button>
+          }
         />
         <StatCard
           label="Quilometragem"
-          value={`${num(periodKm)} km`}
+          value={`${num(s.distance)} km`}
           hint={
-            (chainKm != null ? "Pontos do período encadeados" : "Soma das entregas do período") +
-            (periodDeliveries.length
-              ? ` · ${num(s.distance)} km registrados em ${periodDeliveries.length} entrega${periodDeliveries.length === 1 ? "" : "s"}`
-              : "") +
-            ` · ${brl(s.perKm)} por km rodado`
+            `${brl(s.perKm)} por km registrado` +
+            (chainKm != null
+              ? ` · Pontos encadeados: ${num(chainKm)} km (${chainApproximate ? "aproximação" : "rota estimada"}${chainPartial ? ", parcial" : ""})`
+              : " · Encadeamento sem pontos suficientes")
           }
           tone="primary"
           icon={<Gauge className="size-4" />}
@@ -252,22 +338,38 @@ function Dashboard() {
 
       <div className="mt-3 grid grid-cols-2 gap-3 xl:grid-cols-4">
         <StatCard
-          label="Tempo parado"
-          value={minutesLabel(s.idleMin)}
-          hint={`Rodando ${minutesLabel(s.workedMin)}`}
+          label="Tempo fora das entregas"
+          value={
+            time.isPending
+              ? "Carregando…"
+              : time.isError
+                ? "Indisponível"
+                : minutesLabel(time.unassignedMin)
+          }
+          hint={
+            time.isPending
+              ? "Buscando entregas e jornadas…"
+              : time.isError
+                ? "Não foi possível consultar a jornada."
+                : time.hasJourney
+                  ? `Entregas/rotas ${minutesLabel(time.deliveryMin)} · Pausas ${minutesLabel(time.pauseMin)}${time.openDeliveryCount ? ` · ${time.openDeliveryCount} entrega(s) ainda em rota` : ""}`
+                  : "Sem jornada registrada no período; considera somente esperas informadas."
+          }
           tone="warning"
           icon={<Timer className="size-4" />}
         />
         <StatCard
           label="Lucro por caixa"
-          value={brl(cash.profit)}
+          value={
+            costsLoading ? "Carregando…" : costsUnavailable ? "Indisponível" : brl(cash.profit)
+          }
           hint={`Pagamentos no período: ${brl(cash.fuelCost + cash.otherCost + cash.maintenanceCost)}`}
           tone={cash.profit >= 0 ? "success" : "destructive"}
         />
         <StatCard
           label="Meta de hoje"
           value={`${num((todayRevenue / dailyGoal) * 100, 0)}%`}
-          hint={`${brl(todayRevenue)} hoje${dailyGoalPlan.monthTarget > 0 ? ` · ${dailyGoalPlan.remainingDaysIncludingToday} dias para ${brl(dailyGoalPlan.monthTarget)}` : ""}`}
+          hint={`${brl(todayRevenue)} hoje${dailyGoalPlan.monthTarget > 0 ? ` · ${dailyGoalPlan.remainingDaysIncludingToday} ${dailyGoalPlan.usesWorkPattern ? "dias de trabalho" : "dias"} para ${brl(dailyGoalPlan.monthTarget)}` : ""}`}
         />
         <StatCard
           label="Reserva de manutenção"
@@ -276,6 +378,27 @@ function Dashboard() {
         />
       </div>
 
+      <details className="surface-card mt-4 min-w-0 p-4">
+        <summary className="min-h-11 cursor-pointer text-sm font-medium">
+          Detalhar receita e bonificações
+        </summary>
+        <BonusIncome query={challenges} from={from} to={to} deliveryRevenue={summaryBase.revenue} />
+      </details>
+      <AppPerformance
+        bonuses={challenges.data ?? []}
+        deliveries={periodDeliveries}
+        costPerKm={operationalCpk}
+        periodLabel={range.label}
+        time={{ from: from, to, journeys: time.records, now: time.now }}
+      />
+
+      <SectionCard
+        className="mt-4"
+        title="Tempo de operação"
+        description="Jornada, entregas e pausas no período selecionado"
+      >
+        <OperationTimeStats from={from} to={to} time={time} hideUnassigned />
+      </SectionCard>
       <div className="mt-4">
         <SmartAlerts alerts={smartAlerts} />
       </div>
@@ -283,12 +406,19 @@ function Dashboard() {
       <div className="mt-4 grid gap-4 lg:grid-cols-3">
         <SectionCard
           title="Receita x lucro operacional"
-          description="Evolução diária"
+          description="Evolução diária das entregas, sem bonificações"
           className="lg:col-span-2"
         >
           {series.some((d) => d.receita > 0) ? (
             <div className="h-72 sm:h-80 lg:h-72">
-              <Suspense fallback={<div className="size-full animate-pulse rounded-md bg-muted" />}>
+              <Suspense
+                fallback={
+                  <div className="flex size-full flex-col items-center justify-center gap-3">
+                    <BrandSpinner vehicle={profile.data?.vehicle} />
+                    <p className="text-sm text-muted-foreground">Carregando gráfico…</p>
+                  </div>
+                }
+              >
                 <RevenueAreaChart data={series} />
               </Suspense>
             </div>
@@ -297,34 +427,20 @@ function Dashboard() {
           )}
         </SectionCard>
 
-        <SectionCard title="Ranking de aplicativos" description="Ordenado por lucro no período">
-          {ranking.length ? (
-            <ul className="space-y-3">
-              {ranking.map((r, i) => (
-                <li key={r.app} className="flex items-center gap-3">
-                  <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-accent text-xs font-semibold text-accent-foreground">
-                    {i + 1}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium">{r.app}</p>
-                    <p className="text-xs text-muted-foreground">
-                      {r.count} entregas · {brl(r.perKm)}/km
-                    </p>
-                  </div>
-                  <span className="text-sm font-semibold tabular-nums">{brl(r.profit)}</span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <EmptyState>Sem entregas neste período.</EmptyState>
-          )}
-        </SectionCard>
+        <Suspense fallback={null}>
+          <AppComparison
+            deliveries={periodDeliveries}
+            costPerKm={operationalCpk}
+            periodLabel={range.label}
+            time={{ from, to, journeys: time.records, now: time.now }}
+          />
+        </Suspense>
       </div>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <SectionCard
           title="Mapa de calor de entregas"
-          description="Ganhos por dia da semana e hora (histórico completo)"
+          description="Ganhos por dia da semana e hora no período selecionado"
         >
           <div className="overflow-x-auto">
             <div className="min-w-[520px] space-y-1">
@@ -352,10 +468,13 @@ function Dashboard() {
           </div>
         </SectionCard>
 
-        <SectionCard title="Histórico recente" description="Últimas entregas registradas">
-          {deliveriesData.length ? (
+        <SectionCard
+          title="Histórico recente"
+          description="Últimas entregas do período selecionado"
+        >
+          {periodDeliveries.length ? (
             <ul className="divide-y divide-border">
-              {deliveriesData.slice(0, 8).map((d) => (
+              {periodDeliveries.slice(0, 8).map((d) => (
                 <li key={d.id} className="flex items-center justify-between gap-3 py-2.5">
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium">{d.app_name}</p>

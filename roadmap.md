@@ -2,3 +2,26 @@
 - [x] Não alertar como atrasado um serviço já substituído por manutenção posterior
 - [x] Corrigir divergência de dia no salvamento e exibição de datas
 - [x] Melhorar desempenho e fluidez do PWA em dispositivos móveis
+- [x] Validar, ativar e proteger o acesso à área administrativa
+- [x] Otimizar cálculos e persistência do PWA no celular
+- [x] Adaptar a meta diária aos dias habituais de trabalho
+- [x] Exibir, editar e acompanhar todas as metas cadastradas
+- [x] Sugerir melhorias de desempenho sem misturar dados na virada do mês
+- [x] Integrar o aplicativo PainelOverlay por API segura com token e odômetro sincronizado
+- [x] Registrar início, término e duração das jornadas e entregas
+- [x] Unificar tempos, ganho/hora e exportações nos módulos consumidores
+- [x] Validar cálculos de jornada, intervalos simultâneos e virada do mês (39 testes aprovados)
+- [ ] Validar fluxo autenticado completo de jornada no preview (sem sessão disponível nesta rodada)
+- [x] Corrigir tempos de entregas antigas abertas e validar registros de 13/10
+- [x] Disponibilizar tempos separados no detalhamento dos relatórios e exportações
+- [x] Adicionar pausas por motivo em Entregas e detalhar nos relatórios, com uso offline e telas adaptáveis
+- [ ] Conferir pausa, retomada e relatório na conta do usuário (aguarda login na prévia)
+- [x] Disponibilizar seleção do veículo da conta e refletir nos carregamentos; salvamento e reabertura autenticados e janela móvel verificados
+- [x] Simplificar ações de pontos da rota e permitir adição somente em entregas iniciadas
+- [x] Automatizar medição GPS por entrega com jornada ativa, sem misturar trechos (33 testes aprovados)
+- [ ] Conferir medição automática e pontos de rota na conta (sem sessão disponível; requer login na prévia)
+- [x] Preservar km no modo Rápido e conferir correção autenticada no histórico (22 testes; estimativa de 4,2 km salva e reaberta; celular sem sobreposição)
+- [x] Unificar filtro semanal de segunda a domingo no Dashboard, Entregas, Financeiro e Relatórios (33 testes aprovados e quatro telas verificadas com sessão)
+- [x] Melhorar rolagem do histórico com carregamento progressivo e renderização eficiente (20 → 80 registros únicos sem cliques)
+- [x] Consolidar relatórios sem repetição, preservando detalhes em celular, tablet e computador
+- [x] Validar histórico progressivo e relatórios com sessão, exportação, impressão e telas de 390, 930 e 1440 px; 203 testes aprovados

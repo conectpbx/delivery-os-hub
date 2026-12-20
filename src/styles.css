@@ -159,7 +159,33 @@
   background-image: var(--gradient-brand);
 }
 
+/* Keep route drafts mounted while the browser skips offscreen layout and paint. */
+.delivery-history-record {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 150px;
+}
+
+.delivery-history-record:focus-within {
+  content-visibility: visible;
+}
+
+.report-section,
+.report-details > section {
+  background: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding-inline: 0;
+}
+
 @media print {
+  .report-details[data-state] {
+    display: block !important;
+  }
+  .delivery-history-record {
+    content-visibility: visible;
+    contain-intrinsic-size: none;
+  }
   .no-print {
     display: none !important;
   }
