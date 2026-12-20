@@ -109,10 +109,10 @@ function autoMetrics(
   let durationMin = route ? Math.round(route.durationMin) : 0;
   let idleMin = 0;
   if (timed.length >= 2) {
-    const span = (timed[timed.length - 1].capturedAt! - timed[0].capturedAt!) / 60000;
+    const span = (timed[timed.length - 1]?.capturedAt! - timed[0]?.capturedAt!) / 60000;
     if (span > 0 && (!route || span >= route.durationMin)) durationMin = Math.round(span);
     for (let i = 1; i < timed.length; i++) {
-      const gap = (timed[i].capturedAt! - timed[i - 1].capturedAt!) / 60000;
+      const gap = (timed[i]?.capturedAt! - timed[i - 1]?.capturedAt!) / 60000;
       // Deslocamento rodoviário médio ~24 km/h p/ estimar quanto do intervalo é viagem vs. espera.
       const travel = route ? (route.distanceKm / Math.max(route.durationMin, 1)) * gap : 0;
       idleMin += Math.max(0, gap - Math.max(travel, 2));
@@ -334,7 +334,7 @@ function Entregas() {
           address: s.address.trim(),
           lat: s.lat,
           lng: s.lng,
-          capturedAt: s.capturedAt,
+          ...(s.capturedAt != null ? { capturedAt: s.capturedAt } : {}),
         })),
     );
     if (!filled.length) return false;
@@ -1092,7 +1092,7 @@ function Entregas() {
                 <Suspense
                   fallback={
                     <div className="flex h-64 w-full items-center justify-center rounded-md border border-border bg-muted/40">
-                      <BrandSpinner vehicle={profile.data?.vehicle} />
+                      <BrandSpinner vehicle={profile.data?.vehicle ?? null} />
                     </div>
                   }
                 >
@@ -1467,7 +1467,9 @@ function Entregas() {
                                               address: s.address.trim(),
                                               lat: s.lat,
                                               lng: s.lng,
-                                              capturedAt: s.capturedAt,
+                                              ...(s.capturedAt != null
+                                                ? { capturedAt: s.capturedAt }
+                                                : {}),
                                             })),
                                           ),
                                         ],
