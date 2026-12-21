@@ -2,14 +2,14 @@ import { activeJourneyReader } from "./active-journey-read";
 import { useAuth, authStore } from "@/hooks/useAuth";
 import {
   listScope,
-  cacheInsertedRow,
   cacheRemovedRow,
+  insertCacheLifecycle,
   type ListRange,
   type ListScope,
 } from "./delivery-scope";
 import { loadAllPages } from "./list-pages";
 import type { AppChallenge } from "./app-challenges";
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
@@ -307,16 +307,6 @@ export function useProfile(enabled = true) {
   });
 }
 
-/** Insere uma linha e devolve o registro completo (id/occurred_at gerados pelo banco). */
-async function insertOne(
-  table: string,
-  values: Record<string, unknown>,
-): Promise<Record<string, unknown>> {
-  const { data, error } = await db.from(table).insert(values).select("*").single();
-  if (error) throw error;
-  return data as Record<string, unknown>;
-}
-
 /**
  * Inserção otimista: o registro aparece na lista imediatamente (UX ágil no celular),
  * o INSERT acontece em paralelo e só invalidamos o cache quando algo diverge do previsto.
@@ -324,6 +314,7 @@ async function insertOne(
 export function useInsert<T extends Record<string, unknown>>(table: string, key: string) {
   const qc = useQueryClient();
   return useMutation({
+    ...insertCacheLifecycle(qc, key, () => authStore.getSnapshot().session?.user.id),
     // The mutation itself handles offline persistence; do not pause before enqueueing.
     networkMode: "always",
     mutationFn: async (values: T) => {
@@ -344,27 +335,8 @@ export function useInsert<T extends Record<string, unknown>>(table: string, key:
           : db.from(table).insert(payload);
       const { data, error } = await write.select("*").single();
       if (error) throw error;
-      return (data ?? []) as Record<string, unknown>[];
-    },
-    onMutate: async (rows: T[]) => {
-      await qc.cancelQueries({ queryKey: [key] });
-      const previous = qc.getQueryData<Record<string, unknown>[]>([key]);
-      const stamp = Date.now();
-      const drafts = rows.map((values, i) => ({
-        ...values,
-        id: `pending-${stamp}-${i}-${Math.random().toString(36).slice(2, 8)}`,
-        occurred_at: new Date(stamp + i).toISOString(),
-      }));
-      qc.setQueryData<Record<string, unknown>[]>([key], (old = []) => [...drafts, ...old]);
-      return { previous, draftIds: drafts.map((d) => d.id) };
-    },
-    onError: (_err, _rows, ctx) => {
-      if (ctx?.previous) qc.setQueryData([key], ctx.previous);
-    },
-    onSuccess: async (created) => {
-      if (created["user_id"] !== authStore.getSnapshot().session?.user.id) return;
-      cacheInsertedRow(qc, key, created);
-      await qc.invalidateQueries({ queryKey: [key] });
+      if (!data) throw new Error("Não foi possível confirmar o registro salvo.");
+      return data as Record<string, unknown>;
     },
   });
 }
@@ -373,10 +345,7 @@ export function useInsert<T extends Record<string, unknown>>(table: string, key:
  * Atualiza uma linha refletindo na lista imediatamente (sem esperar o round-trip nem
  * a revalidação) — usado ao concluir rotas em andamento durante o turno.
  */
-export function useUpdateOptimistic<T extends Record<string, unknown>>(
-  table: string,
-  key: string,
-) {
+export function useUpdateOptimistic<T extends Record<string, unknown>>(table: string, key: string) {
   const qc = useQueryClient();
   const base = useUpdate<T>(table, key);
   const update = useCallback(

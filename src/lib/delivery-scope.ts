@@ -116,3 +116,49 @@ export function cacheRemovedRow(client: QueryClient, key: string, id: string) {
     }
   }
 }
+
+type InsertCacheContext = { draftId: string; userId: string | undefined };
+
+/** Single-row inserts share scoped optimism and remove only their own pending row. */
+export function insertCacheLifecycle(
+  client: QueryClient,
+  key: string,
+  getUserId: () => string | undefined,
+) {
+  return {
+    onMutate: async (values: Record<string, unknown>): Promise<InsertCacheContext> => {
+      const userId = getUserId();
+      const draftId = `pending-${crypto.randomUUID()}`;
+      await client.cancelQueries({ queryKey: [key] });
+      if (userId && getUserId() === userId) {
+        cacheInsertedRow(client, key, {
+          occurred_at: new Date().toISOString(),
+          ...values,
+          id: draftId,
+          user_id: userId,
+        });
+      }
+      return { draftId, userId };
+    },
+    onError: (
+      _error: unknown,
+      _values: Record<string, unknown>,
+      context: InsertCacheContext | undefined,
+    ) => {
+      if (context?.userId && context.userId === getUserId()) {
+        cacheRemovedRow(client, key, context.draftId);
+      }
+    },
+    onSuccess: async (
+      created: Record<string, unknown>,
+      _values: Record<string, unknown>,
+      context: InsertCacheContext | undefined,
+    ) => {
+      const userId = getUserId();
+      if (!userId || context?.userId !== userId || created["user_id"] !== userId) return;
+      cacheRemovedRow(client, key, context.draftId);
+      cacheInsertedRow(client, key, created);
+      await client.invalidateQueries({ queryKey: [key] });
+    },
+  };
+}
