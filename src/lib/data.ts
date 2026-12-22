@@ -333,10 +333,13 @@ export function useInsert<T extends Record<string, unknown>>(table: string, key:
         table === "work_journeys"
           ? db.from(table).upsert(payload, { onConflict: "id" })
           : db.from(table).insert(payload);
-      const { data, error } = await write.select("*").single();
+      // .select() (e não .single()): alguns INSERTs devolvem 0/2 linhas mesmo quando
+      // o salvamento deu certo — .single() lançava erro e travava a conclusão da entrega.
+      const { data, error } = await write.select("*");
       if (error) throw error;
-      if (!data) throw new Error("Não foi possível confirmar o registro salvo.");
-      return data as Record<string, unknown>;
+      const rows = (data ?? []) as Record<string, unknown>[];
+      if (rows.length === 0) throw new Error("Não foi possível confirmar o registro salvo.");
+      return rows[0]!;
     },
   });
 }

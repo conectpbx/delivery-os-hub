@@ -1,4 +1,23 @@
 import { completionDistanceKm } from "@/lib/distance-values";
+import { gpsDistanceKm } from "./DeliveryEntry";
+
+/** Tempo parado (min) estimado a partir dos horários de registro das paradas (GPS automático). */
+export function idleMinutesFromStops(
+  stops: { recorded_at?: string | null }[],
+): number | null {
+  const times = stops
+    .map((s) => (s.recorded_at ? Date.parse(s.recorded_at) : NaN))
+    .filter(Number.isFinite)
+    .sort((a, b) => a - b);
+  if (times.length < 2) return null;
+  let idle = 0;
+  for (let i = 2; i < times.length; i++) {
+    // Ignora o trecho inicial (coleta → partida) e gaps absurdos (>4h fora da corrida).
+    const gapMin = (times[i]! - times[i - 1]!) / 60000;
+    if (gapMin > 0 && gapMin <= 240) idle += gapMin;
+  }
+  return Math.round(idle);
+}
 import { DeliveryDistanceEditor } from "./DeliveryDistanceEditor";
 import { DeliveryRouteDetails } from "./DeliveryRouteDetails";
 import { resolveDeliveryLocation } from "@/lib/delivery-location";
@@ -296,6 +315,7 @@ const DeliveryHistoryItem = memo(function DeliveryHistoryItem({
           dropoff_address: final.address,
           stops: totals?.pts ?? allStops,
           distance_km: completionDistanceKm(delivery.distance_km, totals?.distanceKm),
+          idle_min: idleMinutesFromStops(allStops) ?? Number(delivery.idle_min ?? 0),
         },
       });
       setFinishing(null);
@@ -555,6 +575,7 @@ const DeliveryHistoryItem = memo(function DeliveryHistoryItem({
                     const extra: {
                       distance_km?: number;
                       duration_min?: number;
+                      idle_min?: number;
                     } = {};
                     const totals = await routeTotals(allPts);
                     if (totals) {
@@ -563,9 +584,18 @@ const DeliveryHistoryItem = memo(function DeliveryHistoryItem({
                       extra.duration_min = d.started_at
                         ? Math.round((Date.now() - Date.parse(d.started_at)) / 60000)
                         : totals.durationMin;
+                      extra.idle_min = idleMinutesFromStops(routed) ?? Number(d.idle_min ?? 0);
                     } else {
-                      toast.error(
-                        "Não foi possível calcular a distância desta entrega — verifique se os pontos têm endereço ou GPS preenchido e tente novamente.",
+                      // Sem serviço de rotas: usa a distância GPS encadeada para não travar a conclusão.
+                      const fallbackKm = gpsDistanceKm(allPts);
+                      if (fallbackKm != null && !(Number(d.distance_km) > 0)) {
+                        extra.distance_km = fallbackKm;
+                      }
+                      extra.idle_min = idleMinutesFromStops(routed) ?? Number(d.idle_min ?? 0);
+                      toast.message(
+                        fallbackKm != null
+                          ? `Serviço de rotas indisponível — distância calculada pelo GPS (${num(fallbackKm)} km).`
+                          : "Não foi possível calcular a rota — verifique se os pontos têm endereço ou GPS preenchido.",
                       );
                     }
                     await updateDelivery.mutateAsync({

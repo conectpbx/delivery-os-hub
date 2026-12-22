@@ -1,5 +1,21 @@
 import { resolveDeliveryLocation } from "@/lib/delivery-location";
 import { deliveryEntryDistance } from "@/lib/distance-values";
+import { haversineKm } from "@/lib/gps-distance";
+
+/** Distância (km) encadeando os pontos com coordenadas GPS — fallback quando a rota falha. */
+export function gpsDistanceKm(
+  pts: { lat: number | null; lng: number | null }[],
+): number | null {
+  const coords = pts.filter((p) => p.lat != null && p.lng != null);
+  if (coords.length < 2) return null;
+  let km = 0;
+  for (let i = 1; i < coords.length; i++) {
+    const a = coords[i - 1]!;
+    const b = coords[i]!;
+    km += haversineKm({ lat: Number(a.lat), lng: Number(a.lng) }, { lat: Number(b.lat), lng: Number(b.lng) });
+  }
+  return Math.round(km * 100) / 100;
+}
 import { authStore } from "@/hooks/useAuth";
 import {
   deliveryFormDraft,
@@ -391,7 +407,11 @@ export const DeliveryEntry = memo(function DeliveryEntry({ trip }: { trip: TripS
     submitting.current = true;
     try {
       const money = deliveryEntryMoney(gross, feePct, dec(form.tip), mode);
-      const distanceKm = deliveryEntryDistance(form.distance_km);
+      // Distância automática: valor da rota calculada; se o serviço de rotas falhou,
+      // cai pela distância GPS encadeada — o usuário não digita nada.
+      const autoKm =
+        dec(form.distance_km) > 0 ? dec(form.distance_km) : (gpsDistanceKm(filled) ?? 0);
+      const distanceKm = deliveryEntryDistance(String(autoKm));
       if (
         mode === "full" &&
         (dec(form.distance_km) < 0 || dec(form.duration_min) < 0 || dec(form.idle_min) < 0)
@@ -461,6 +481,7 @@ export const DeliveryEntry = memo(function DeliveryEntry({ trip }: { trip: TripS
       toast.success("Entrega iniciada — acompanhe e conclua no card Em rota");
       setForm((f) => ({
         ...f,
+        // Otimização: mantém app e taxa selecionados — o próximo registro precisa só do valor.
         earnings: "",
         fee_amount: "",
         tip: "",
@@ -899,27 +920,27 @@ export const DeliveryEntry = memo(function DeliveryEntry({ trip }: { trip: TripS
                   <option value="dinheiro">Dinheiro</option>
                 </select>
               </div>
-              <Field
-                label="Distância (km)"
-                value={form.distance_km}
-                onChange={(v) => {
-                  manualMetrics.current++;
-                  set("distance_km", v);
-                }}
-              />
-              <Field
-                label="Duração informada/estimada (min)"
-                value={form.duration_min}
-                onChange={(v) => {
-                  manualMetrics.current++;
-                  set("duration_min", v);
-                }}
-              />
-              <Field
-                label="Tempo parado (min)"
-                value={form.idle_min}
-                onChange={(v) => set("idle_min", v)}
-              />
+            </div>
+            {/* Distância, duração e tempo parado são preenchidos automaticamente pelo GPS/rota. */}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+              <span className="font-medium text-foreground">🤖 Calculado automaticamente</span>
+              <span>
+                📍{" "}
+                {route
+                  ? `${num(route.distanceKm)} km`
+                  : dec(form.distance_km) > 0
+                    ? `${num(dec(form.distance_km))} km`
+                    : "distância via GPS"}
+              </span>
+              <span>
+                ⏱{" "}
+                {route
+                  ? `~${minutesLabel(route.durationMin)}`
+                  : dec(form.duration_min) > 0
+                    ? minutesLabel(dec(form.duration_min))
+                    : "duração da rota"}
+              </span>
+              <span>⏸ tempo parado via pontos GPS</span>
             </div>
             <div className="rounded-md border border-border bg-muted/40 p-3 text-xs">
               <div className="flex justify-between">
@@ -982,8 +1003,8 @@ export const DeliveryEntry = memo(function DeliveryEntry({ trip }: { trip: TripS
                   : "Sem jornada ativa"}
             </p>
             <p className="text-xs text-muted-foreground">
-              No registro: {form.distance_km || "0"} km · {form.duration_min || "0"} min ·{" "}
-              {form.idle_min || "0"} min parados
+              Distância, duração e tempo parado são calculados automaticamente pelo GPS e pela rota
+              — não é preciso digitar nada.
             </p>
             <div className="flex flex-wrap gap-2">
               <Button
