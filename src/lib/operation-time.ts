@@ -123,6 +123,8 @@ export function operationTime(
     const occurred = Date.parse(delivery.occurred_at);
     const inPeriod = occurred >= lower && occurred <= upper;
     const covered = journeyIntervals.some(([a, b]) => occurred >= a && occurred < b);
+    // Entregas canceladas não compõem tempo parado nem minutos de corrida.
+    if (!isCountable(delivery)) continue;
     if (inPeriod) recordedIdleMin += Math.max(0, Number(delivery.idle_min) || 0);
     if (inPeriod && !covered) outsideIdleMin += Math.max(0, Number(delivery.idle_min) || 0);
     const interval = deliveryInterval(delivery, now);

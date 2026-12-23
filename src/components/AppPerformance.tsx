@@ -301,7 +301,11 @@ export function AppPerformance({
                     <p className="mt-1 text-xs text-muted-foreground">
                       {paymentMethodLabel(d.payment_method)} · {num(Number(d.distance_km))} km ·
                       gratificação do cliente {brl(Number(d.tip))} ·{" "}
-                      {d.status === "em_rota" ? "Em rota" : "Registrada"}
+                      {d.status === "em_rota"
+                        ? "Em rota"
+                        : d.status === "cancelada"
+                          ? "Cancelada"
+                          : "Registrada"}
                     </p>
                     <p className="mt-1 break-words text-xs text-muted-foreground">
                       {d.pickup_address || "Origem não informada"} →{" "}
