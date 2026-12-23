@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { JourneySyncStatus } from "@/components/JourneySyncStatus";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 import { Play, Square } from "lucide-react";
 
@@ -18,6 +18,7 @@ import { dateTimeLabel } from "@/lib/format";
 
 import { DeliveryEntry } from "@/components/DeliveryEntry";
 import { DeliveryHistory } from "@/components/DeliveryHistory";
+import { DailyGoalProgress } from "@/components/DailyGoalProgress";
 export const Route = createFileRoute("/entregas")({
   head: () => ({
     meta: [
@@ -48,13 +49,23 @@ function Entregas() {
     tracker.trip.integratedBaseline?.tokenId,
     gpsDevices.data?.filter((device) => device.is_active).map((device) => device.id),
   );
+  // Backpressure do GPS: só ingere quando houver uma LEITURA NOVA (timestamp
+  // diferente). Sem a guarda, cada re-render/refetch do query reinjetava o
+  // mesmo ponto no rastreador da jornada.
+  const lastGpsStamp = useRef<string | null>(null);
   useEffect(() => {
-    if (trip.active && externalGps.data) pushIntegratedGps(externalGps.data);
+    const reading = externalGps.data;
+    if (!trip.active || !reading) return;
+    const stamp = `${reading.token_id}:${reading.captured_at}`;
+    if (stamp === lastGpsStamp.current) return;
+    lastGpsStamp.current = stamp;
+    pushIntegratedGps(reading);
   }, [externalGps.data, trip.active, pushIntegratedGps]);
 
   return (
     <AppShell title="Entregas" subtitle="Inicie, acompanhe e conclua suas rotas">
       <JourneySyncStatus error={tracker.syncError} retry={tracker.retrySync} />
+      <DailyGoalProgress />
       <div className="surface-card mb-5 flex min-w-0 flex-wrap items-center justify-between gap-3 p-4">
         <div className="min-w-0">
           <h2 className="text-sm font-semibold">Jornada de trabalho</h2>
