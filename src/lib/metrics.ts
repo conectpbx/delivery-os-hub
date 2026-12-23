@@ -1,5 +1,6 @@
 import { recordedDistanceKm } from "./distance-values";
 import { calendarWeekRange } from "./calendar-week";
+import { isCountable } from "./countable";
 import type { Delivery, Expense, Fueling, Goal, Maintenance, Profile } from "./data";
 import { monthKey, parseDateValue } from "./format";
 import {
@@ -347,6 +348,8 @@ export function reportBreakdown(
   };
 
   for (const delivery of deliveries) {
+    // Cancelamentos ficam fora do financeiro, mas continuam no histórico.
+    if (!isCountable(delivery)) continue;
     if (range && !filterByRange([delivery], (d) => d.occurred_at, range.from, range.to).length)
       continue;
     const row = bucket(delivery.occurred_at);
@@ -374,6 +377,7 @@ export function reportBreakdown(
 
   // Routes may be open across midnight even when no journey was recorded on the next day.
   for (const delivery of deliveries) {
+    if (!isCountable(delivery)) continue;
     const interval = deliveryInterval(delivery, now);
     if (!interval || interval[1] <= interval[0]) continue;
     const cursor = startOfDay(operationalDate(new Date(interval[0]).toISOString()));
@@ -425,10 +429,11 @@ export function summarize(
   maintenances: Maintenance[],
   cpk: number,
 ): Summary {
-  const revenue = deliveries.reduce((s, d) => s + Number(d.earnings) + Number(d.tip), 0);
-  const distance = deliveries.reduce((s, d) => s + recordedDistanceKm(d.distance_km), 0);
-  const workedMin = deliveries.reduce((s, d) => s + deliveryMinutes(d), 0);
-  const idleMin = deliveries.reduce((s, d) => s + Number(d.idle_min), 0);
+  const counted = deliveries.filter(isCountable);
+  const revenue = counted.reduce((s, d) => s + Number(d.earnings) + Number(d.tip), 0);
+  const distance = counted.reduce((s, d) => s + recordedDistanceKm(d.distance_km), 0);
+  const workedMin = counted.reduce((s, d) => s + deliveryMinutes(d), 0);
+  const idleMin = counted.reduce((s, d) => s + Number(d.idle_min), 0);
   const fuelCost = distance * cpk;
   const otherCost = expenses.reduce((s, e) => s + Number(e.amount), 0);
   const maintenanceCost = maintenances.reduce((s, m) => s + Number(m.cost), 0);
@@ -443,7 +448,7 @@ export function summarize(
     distance,
     idleMin,
     workedMin,
-    count: deliveries.length,
+    count: counted.length,
     perKm: distance > 0 ? revenue / distance : 0,
     perHour: hours > 0 ? revenue / hours : 0,
   };
@@ -525,7 +530,9 @@ export function adaptiveDailyRevenueGoal(input: {
   profile: Profile | null | undefined;
   date?: Date;
 }) {
-  const { deliveries, goals, profile } = input;
+  const { deliveries: allDeliveries, goals, profile } = input;
+  // Entregas canceladas não compõem receita nem o padrão de trabalho aprendido.
+  const deliveries = allDeliveries.filter(isCountable);
   const date = input.date ?? new Date();
   const monthTarget = currentRevenueTarget(goals, profile, date);
   const manualDailyGoal = Number(profile?.daily_goal ?? 0);
@@ -619,7 +626,8 @@ export function goalPerformanceAnalysis(
   date = new Date(),
 ): GoalPerformanceAnalysis {
   const currentKey = monthKey(date);
-  const currentMonthDeliveries = deliveries.filter(
+  const countable = deliveries.filter(isCountable);
+  const currentMonthDeliveries = countable.filter(
     (delivery) =>
       monthKey(operationalDate(delivery.occurred_at)) === currentKey &&
       operationalDate(delivery.occurred_at).getTime() <= date.getTime(),
@@ -634,7 +642,7 @@ export function goalPerformanceAnalysis(
 
   const revenueByCompletedMonth = new Map<string, number>();
   const weekdayRevenue = new Map<number, { revenue: number; activeDates: Set<string> }>();
-  for (const delivery of deliveries) {
+  for (const delivery of countable) {
     const occurred = operationalDate(delivery.occurred_at);
     const key = monthKey(occurred);
     if (key >= currentKey) continue;
@@ -713,6 +721,7 @@ export function goalPerformanceAnalysis(
 export function byApp(deliveries: Delivery[], cpk: number) {
   const map = new Map<string, { app: string; revenue: number; km: number; count: number }>();
   for (const d of deliveries) {
+    if (!isCountable(d)) continue;
     const cur = map.get(d.app_name) ?? { app: d.app_name, revenue: 0, km: 0, count: 0 };
     cur.revenue += Number(d.earnings) + Number(d.tip);
     cur.km += recordedDistanceKm(d.distance_km);
@@ -735,6 +744,7 @@ export function byMonth(deliveries: Delivery[], expenses: Expense[], cpk: number
     return cur;
   };
   for (const d of deliveries) {
+    if (!isCountable(d)) continue;
     const cur = ensure(monthKey(new Date(d.occurred_at)));
     cur.revenue += Number(d.earnings) + Number(d.tip);
     cur.km += recordedDistanceKm(d.distance_km);
@@ -778,6 +788,7 @@ export function byMonthRecordedCosts(
   };
 
   for (const delivery of deliveries) {
+    if (!isCountable(delivery)) continue;
     const current = ensure(monthKey(new Date(delivery.occurred_at)));
     current.revenue += Number(delivery.earnings) + Number(delivery.tip);
     current.km += recordedDistanceKm(delivery.distance_km);
@@ -801,6 +812,7 @@ export function byMonthRecordedCosts(
 export function heatmap(deliveries: Delivery[]) {
   const grid: number[][] = Array.from({ length: 7 }, () => Array<number>(24).fill(0));
   for (const d of deliveries) {
+    if (!isCountable(d)) continue;
     const date = new Date(d.occurred_at);
     grid[date.getDay()]![date.getHours()] =
       (grid[date.getDay()]![date.getHours()] ?? 0) + Number(d.earnings) + Number(d.tip);

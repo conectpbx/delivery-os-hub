@@ -341,6 +341,27 @@ const DeliveryHistoryItem = memo(function DeliveryHistoryItem({
       setFinishGeo(null);
     }
   }
+  /** Cancela a entrega em rota (recusada / sem corrida): sai de métricas, fica no histórico. */
+  async function cancelDelivery(delivery: Delivery) {
+    if (updateDelivery.isPending) return;
+    const at = new Date().toISOString();
+    const started = delivery.started_at ?? delivery.occurred_at;
+    try {
+      await updateDelivery.mutateAsync({
+        id: delivery.id,
+        values: {
+          status: "cancelada",
+          ended_at: at,
+          duration_min: Math.max(0, Math.round((Date.parse(at) - Date.parse(started)) / 60000)),
+        },
+      });
+      setFinishing(null);
+      toast.message("Entrega cancelada. Ela continua no histórico, mas não conta para metas.");
+    } catch {
+      toast.error("Não foi possível cancelar a entrega");
+    }
+  }
+
   const raw = historyStops(d);
   const status = d.status ?? "concluida";
   const nav = navigationUrl(
@@ -361,7 +382,9 @@ const DeliveryHistoryItem = memo(function DeliveryHistoryItem({
       className={
         status === "em_rota"
           ? "my-3 rounded-xl border border-primary/20 bg-primary/5 p-3"
-          : "delivery-history-record py-4"
+          : status === "cancelada"
+            ? "delivery-history-record py-4 opacity-70"
+            : "delivery-history-record py-4"
       }
     >
       <div className="flex flex-wrap items-start gap-2 sm:flex-nowrap sm:gap-3">
@@ -371,6 +394,11 @@ const DeliveryHistoryItem = memo(function DeliveryHistoryItem({
             {status === "em_rota" ? (
               <span className="ml-2 rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-warning-foreground">
                 Em rota
+              </span>
+            ) : null}
+            {status === "cancelada" ? (
+              <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase text-muted-foreground">
+                Cancelada
               </span>
             ) : null}
           </p>
@@ -392,6 +420,16 @@ const DeliveryHistoryItem = memo(function DeliveryHistoryItem({
                 onClick={() => void deliverWithGps(d)}
               >
                 Entrega concluída (GPS)
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                aria-label="Cancelar entrega em rota"
+                disabled={updateDelivery.isPending}
+                onClick={() => void cancelDelivery(d)}
+              >
+                Cancelar
               </Button>
               <span className="text-xs text-muted-foreground">
                 Preserva km informados; estima pelos pontos quando não há km.

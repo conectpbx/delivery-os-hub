@@ -34,13 +34,13 @@ import {
 import { brl, dec, monthKey, monthLabel, num } from "@/lib/format";
 import { useGoalCelebrations } from "@/lib/celebrate";
 import {
-  adaptiveDailyRevenueGoal,
   byMonth,
   costPerKm,
   goalPerformanceAnalysis,
   savedRevenueGoal,
 } from "@/lib/metrics";
 import { useCalendarNow } from "@/hooks/useCalendarNow";
+import { useDailyGoalPlan } from "@/hooks/useDailyGoalPlan";
 
 export const Route = createFileRoute("/metas")({
   head: () => ({
@@ -97,16 +97,9 @@ function Metas() {
     () => goalPerformanceAnalysis(deliveries.data ?? [], now),
     [deliveries.data, now],
   );
-  const dailyGoalPlan = useMemo(
-    () =>
-      adaptiveDailyRevenueGoal({
-        deliveries: deliveries.data ?? [],
-        goals: goals.data ?? [],
-        profile: profile.data,
-        date: now,
-      }),
-    [deliveries.data, goals.data, profile.data, now],
-  );
+  // Plano de meta diária compartilhado com a tela de Entregas (mesmo hook,
+  // mesmo cache do React Query). Ver Etapa 1: DailyGoalProgress.
+  const { plan: dailyGoalPlan } = useDailyGoalPlan();
 
   const [form, setForm] = useState({
     month: current,

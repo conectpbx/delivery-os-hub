@@ -99,7 +99,7 @@ export type Delivery = {
   lat: number | null;
   lng: number | null;
   occurred_at: string;
-  status?: "em_rota" | "concluida";
+  status?: "em_rota" | "concluida" | "cancelada";
   started_at?: string | null;
   ended_at?: string | null;
   estimated_duration_min?: number | null;

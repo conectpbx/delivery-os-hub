@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Delivery } from "./data";
+import { isCountable } from "./countable";
 
 export const challengeSchema = z
   .object({
@@ -40,6 +41,7 @@ export function challengeProgress(challenge: AppChallenge, deliveries: Delivery[
     const at = Date.parse(d.occurred_at);
     return (
       d.status !== "em_rota" &&
+      isCountable(d) &&
       normalizedApp(d.app_name ?? "") === normalizedApp(challenge.app_name) &&
       at >= start &&
       at <= end &&
