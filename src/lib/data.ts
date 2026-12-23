@@ -240,12 +240,12 @@ export const useDeliveryMetrics = (range: ListRange) =>
     range,
     "id,app_name,earnings,tip,distance_km,occurred_at,status",
   );
-export const useFuelings = (range?: ListRange, live = false) =>
-  useList<Fueling>("fuelings", "fuelings", "occurred_at", range, "*", live);
-export const useMaintenances = (range?: ListRange, live = false) =>
-  useList<Maintenance>("maintenances", "maintenances", "performed_at", range, "*", live);
-export const useExpenses = (range?: ListRange, live = false) =>
-  useList<Expense>("expenses", "expenses", "occurred_at", range, "*", live);
+export const useFuelings = (range?: ListRange, live = false, enabled = true) =>
+  useList<Fueling>("fuelings", "fuelings", "occurred_at", range, "*", live, enabled);
+export const useMaintenances = (range?: ListRange, live = false, enabled = true) =>
+  useList<Maintenance>("maintenances", "maintenances", "performed_at", range, "*", live, enabled);
+export const useExpenses = (range?: ListRange, live = false, enabled = true) =>
+  useList<Expense>("expenses", "expenses", "occurred_at", range, "*", live, enabled);
 export const useAppChallenges = () =>
   useList<AppChallenge>("app_challenges", "app_challenges", "starts_at");
 
