@@ -536,6 +536,11 @@ export function adaptiveDailyRevenueGoal(input: {
   const date = input.date ?? new Date();
   const monthTarget = currentRevenueTarget(goals, profile, date);
   const manualDailyGoal = Number(profile?.daily_goal ?? 0);
+  // Override manual de folgas (0=domingo … 6=sábado): remove dias do padrão
+  // aprendido mesmo que o histórico indique atividade neles.
+  const restDays = new Set<number>(
+    Array.isArray(profile?.rest_days) ? profile?.rest_days ?? [] : [],
+  );
 
   const emptyPlan = {
     target: manualDailyGoal,
@@ -582,13 +587,21 @@ export function adaptiveDailyRevenueGoal(input: {
   const plannedWeekdays = new Set(
     [...weekdayFrequency.entries()]
       .filter(([, activeDays]) => activeDays >= 2)
-      .map(([weekday]) => weekday),
+      .map(([weekday]) => weekday)
+      .filter((weekday) => !restDays.has(weekday)),
   );
-  const effectivePattern = usesWorkPattern && plannedWeekdays.size > 0;
+  // Sem padrão aprendido, as folgas manuais ainda definem os dias planejados.
+  const manualPlanWeekdays = restDays.size > 0 && restDays.size < 7
+    ? new Set([0, 1, 2, 3, 4, 5, 6].filter((day) => !restDays.has(day)))
+    : null;
+  const effectivePattern =
+    (usesWorkPattern && plannedWeekdays.size > 0) || manualPlanWeekdays !== null;
+  const workdaySet =
+    usesWorkPattern && plannedWeekdays.size > 0 ? plannedWeekdays : (manualPlanWeekdays ?? null);
   const monthEnd = new Date(date.getFullYear(), date.getMonth() + 1, 0);
   let remainingDaysIncludingToday = 0;
   for (const cursor = startOfDay(date); cursor <= monthEnd; cursor.setDate(cursor.getDate() + 1)) {
-    if (!effectivePattern || plannedWeekdays.has(cursor.getDay())) remainingDaysIncludingToday += 1;
+    if (!workdaySet || workdaySet.has(cursor.getDay())) remainingDaysIncludingToday += 1;
   }
   remainingDaysIncludingToday = Math.max(1, remainingDaysIncludingToday);
   const adjustedTarget = remainingBeforeToday / remainingDaysIncludingToday;
@@ -600,9 +613,49 @@ export function adaptiveDailyRevenueGoal(input: {
     remainingBeforeToday,
     remainingDaysIncludingToday,
     usesWorkPattern: effectivePattern,
-    isPlannedWorkday: !effectivePattern || plannedWeekdays.has(date.getDay()),
+    isPlannedWorkday: !workdaySet || workdaySet.has(date.getDay()),
     isAdjusted: manualDailyGoal > 0 ? Math.abs(adjustedTarget - manualDailyGoal) >= 0.01 : true,
   };
+}
+
+/**
+ * Projeção de data para concluir a meta mensal, baseada na média diária dos
+ * dias efetivamente trabalhados no mês (receita contável / dias ativos).
+ * Retorna null quando não há histórico suficiente ou a meta já foi batida.
+ */
+export function goalCompletionForecast(input: {
+  deliveries: Pick<Delivery, "occurred_at" | "earnings" | "tip" | "status">[];
+  monthTarget: number;
+  date?: Date;
+}): { remainingRevenue: number; averageDailyRevenue: number; estimatedDays: number; date: Date } | null {
+  const date = input.date ?? new Date();
+  if (input.monthTarget <= 0) return null;
+
+  const key = monthKey(date);
+  const monthDeliveries = input.deliveries.filter(
+    (delivery) => isCountable(delivery) && monthKey(operationalDate(delivery.occurred_at)) === key,
+  );
+  const revenue = monthDeliveries.reduce(
+    (sum, delivery) => sum + Number(delivery.earnings ?? 0) + Number(delivery.tip ?? 0),
+    0,
+  );
+  const remainingRevenue = input.monthTarget - revenue;
+  if (remainingRevenue <= 0) return null; // meta do mês já concluída
+
+  const activeDates = new Set(
+    monthDeliveries.map((delivery) => {
+      const occurred = operationalDate(delivery.occurred_at);
+      return `${occurred.getFullYear()}-${occurred.getMonth()}-${occurred.getDate()}`;
+    }),
+  );
+  const activeDays = Math.max(1, activeDates.size);
+  const averageDailyRevenue = revenue / activeDays;
+  if (averageDailyRevenue <= 0) return null;
+
+  const estimatedDays = Math.ceil(remainingRevenue / averageDailyRevenue);
+  const estimate = startOfDay(date);
+  estimate.setDate(estimate.getDate() + estimatedDays);
+  return { remainingRevenue, averageDailyRevenue, estimatedDays, date: estimate };
 }
 
 export type GoalPerformanceAnalysis = {

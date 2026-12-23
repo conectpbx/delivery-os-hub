@@ -172,6 +172,8 @@ export type Profile = {
   fuel_efficiency: number | null;
   daily_goal: number | null;
   monthly_goal: number | null;
+  /** Dias de folga (0=domingo … 6=sábado) para override manual do padrão aprendido. */
+  rest_days?: number[] | null;
 };
 
 function useList<T>(

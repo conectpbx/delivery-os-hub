@@ -64,6 +64,7 @@ export const Route = createFileRoute("/metas")({
 });
 
 const REVENUE_PRESETS = [3000, 5000, 7500, 10000];
+const WEEKDAY_SHORT = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
 
 function Metas() {
   const now = useCalendarNow();
@@ -741,6 +742,55 @@ function Metas() {
                   Atual: {brl(Number(profile.data?.daily_goal ?? 0))}
                 </p>
               </form>
+
+              <div className="mt-4 border-t pt-4">
+                <Label className="text-xs">Dias de folga</Label>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Marque os dias em que você não trabalha. Eles saem do cálculo da meta diária
+                  inteligente e preservam sua sequência (streak) de metas batidas.
+                </p>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {WEEKDAY_SHORT.map((label, index) => {
+                    const active = (profile.data?.rest_days ?? []).includes(index);
+                    return (
+                      <button
+                        key={label}
+                        type="button"
+                        aria-pressed={active}
+                        disabled={saveProfile.isPending}
+                        onClick={async () => {
+                          const currentDays = new Set(profile.data?.rest_days ?? []);
+                          if (currentDays.has(index)) currentDays.delete(index);
+                          else currentDays.add(index);
+                          try {
+                            await saveProfile.mutateAsync({
+                              rest_days: [...currentDays].sort(),
+                            });
+                          } catch (error) {
+                            toast.error(
+                              error instanceof Error
+                                ? error.message
+                                : "Não foi possível salvar as folgas.",
+                            );
+                          }
+                        }}
+                        className={`min-h-9 rounded-full border px-3 text-xs font-medium transition-colors ${
+                          active
+                            ? "border-primary bg-primary/10 text-primary"
+                            : "border-border text-muted-foreground"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {(profile.data?.rest_days ?? []).length === 0 && (
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    Nenhuma folga definida — o app usa o padrão aprendido do seu histórico.
+                  </p>
+                )}
+              </div>
             </SectionCard>
           </div>
         </TabsContent>
