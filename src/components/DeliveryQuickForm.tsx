@@ -7,21 +7,25 @@ export const DeliveryQuickForm = memo(function DeliveryQuickForm({
   apps,
   app,
   value,
+  tip,
   payment,
   frequent,
   busy,
   select,
   change,
+  changeTip,
   save,
 }: {
   apps: App[];
   app: string;
   value: string;
+  tip: string;
   payment: PaymentMethod;
   frequent: number[];
   busy: boolean;
   select: (app: string) => void;
   change: (value: string) => void;
+  changeTip: (value: string) => void;
   save: () => void;
 }) {
   return (
@@ -82,6 +86,45 @@ export const DeliveryQuickForm = memo(function DeliveryQuickForm({
           </Button>
         ))}
       </div>
+      <label className="block space-y-2 text-sm font-medium">
+        Bonificação / gratificação (R$) — opcional
+        <Input
+          inputMode="decimal"
+          autoComplete="off"
+          className="h-12 text-lg"
+          value={tip}
+          onChange={(event) => changeTip(event.target.value)}
+          placeholder="0,00"
+        />
+      </label>
+      <div className="flex flex-wrap gap-2">
+        {[2, 3, 5].map((amount) => (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-10"
+            key={`tip-${amount}`}
+            onClick={() => {
+              const numeric = dec(tip);
+              changeTip(
+                String(Math.round(((Number.isFinite(numeric) ? numeric : 0) + amount) * 100) / 100),
+              );
+            }}
+          >
+            +{brl(amount)}
+          </Button>
+        ))}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="min-h-10"
+          onClick={() => changeTip("")}
+        >
+          Limpar
+        </Button>
+      </div>
       {frequent.length > 0 && (
         <div>
           <p className="mb-2 text-xs text-muted-foreground">Valores recentes deste aplicativo</p>
@@ -103,8 +146,17 @@ export const DeliveryQuickForm = memo(function DeliveryQuickForm({
       <p className="text-sm text-muted-foreground">
         Recebimento: {payment === "pix" ? "Pix" : payment === "dinheiro" ? "Dinheiro" : "Crédito"}
       </p>
-      <p className="text-lg font-semibold">Valor da entrega: {brl(dec(value))}</p>
-      <p className="text-xs text-muted-foreground">Valor informado sem deduções ou acréscimos.</p>
+      <p className="text-lg font-semibold">
+        Valor da entrega: {brl(dec(value))}
+        {dec(tip) > 0 && (
+          <span className="ml-2 text-sm font-normal text-muted-foreground">
+            + {brl(dec(tip))} de bonificação = <span className="font-semibold">{brl(dec(value) + dec(tip))}</span>
+          </span>
+        )}
+      </p>
+      <p className="text-xs text-muted-foreground">
+        A taxa padrão do aplicativo é descontada automaticamente; a bonificação soma ao ganho.
+      </p>
       <Button type="submit" className="min-h-14 w-full text-base" disabled={busy || !app}>
         {busy ? "Iniciando…" : "Iniciar entrega"}
       </Button>

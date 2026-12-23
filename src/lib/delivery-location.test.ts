@@ -7,12 +7,12 @@ import type { Delivery } from "./data";
 
 const delivery = (stops: unknown[], extra = {}) =>
   ({ id: "delivery", occurred_at: "2026-11-10T10:00:00Z", stops, ...extra }) as Delivery;
-test("quick amount ignores hidden fees and tips while complete mode retains them", () => {
+test("quick amount applies the app fee and keeps bonus/tip as extra income", () => {
   const quick = deliveryEntryMoney(20, 15, 7, "quick");
-  assert.equal(quick.earnings, 20);
   assert.equal(quick.gross_earnings, 20);
-  assert.equal(quick.tip, 0);
-  assert.equal(quick.fee_percent, 0);
+  assert.equal(quick.earnings, 17); // taxa padrão do app descontada
+  assert.equal(quick.tip, 7); // bonificação/gratificação somada à receita
+  assert.equal(quick.fee_percent, 15);
   assert.equal(deliveryEntryMoney(20, 15, 7, "full").earnings, 17);
   assert.equal(deliveryEntryMoney(20, 15, 7, "full").tip, 7);
 });
