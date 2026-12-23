@@ -1,4 +1,5 @@
 import type { Delivery } from "./data";
+import { isCountable } from "./countable";
 
 export const PAUSE_REASONS = [
   "Almoço",
@@ -65,6 +66,7 @@ export function deliveryMinutes(delivery: Delivery, now = new Date()) {
 
 /** Legacy open routes were created at pickup: use that timestamp only when an end or open status exists. */
 export function deliveryInterval(delivery: Delivery, now = new Date()): Interval | null {
+  if (!isCountable(delivery)) return null;
   if (!delivery.ended_at && delivery.status !== "em_rota") return null;
   const start = Date.parse(delivery.started_at ?? delivery.occurred_at);
   const end = delivery.ended_at ? Date.parse(delivery.ended_at) : now.getTime();
