@@ -392,3 +392,65 @@ test("sugestão combina meses concluídos com ritmo atual sem aumentar 10% autom
   assert.equal(result.suggestionBasis, "combined");
   assert.equal(result.suggestedRevenueTarget, 3100);
 });
+
+// ---------- Entregas canceladas (isCountable) ----------
+
+const cancelled = (id: string, occurredAt: string, earnings = 100): Delivery => ({
+  ...delivery(id, occurredAt, earnings),
+  status: "cancelada",
+});
+
+test("summarize exclui entregas canceladas de receita, km, tempo e contagem", () => {
+  const deliveries = [
+    delivery("ok-1", "2026-10-01T10:00:00", 120),
+    cancelled("cx-1", "2026-10-01T12:00:00", 500),
+    delivery("ok-2", "2026-10-02T10:00:00", 80),
+  ];
+  const summary = summarizeOperational(deliveries, [], 0.5, 0);
+  assert.equal(summary.count, 2);
+  assert.equal(summary.revenue, 200);
+  assert.equal(summary.distance, 10); // apenas as 2 concluídas × 5 km
+  assert.equal(summary.workedMin, 40); // apenas as 2 × 20 min
+});
+
+test("meta inteligente ignora receita e padrão de trabalho de canceladas", () => {
+  const historical = [
+    "2026-07-07",
+    "2026-07-08",
+    "2026-07-09",
+    "2026-07-10",
+    "2026-07-14",
+    "2026-07-15",
+    "2026-07-16",
+    "2026-07-17",
+  ].map((date, index) => delivery(`history-${index}`, `${date}T12:00:00-03:00`));
+  // Terça-feira (2026-07-21) sem histórico trabalhado — só cancelada naquele dia.
+  const withCancelled = [
+    ...historical,
+    cancelled("cx-tue", "2026-07-21T12:00:00-03:00"),
+    cancelled("cx-today", "2026-09-21T09:00:00-03:00", 900),
+  ];
+  const result = adaptiveDailyRevenueGoal({
+    deliveries: withCancelled,
+    goals: [goal("2026-09-01", 600)],
+    profile,
+    date: new Date(2026, 8, 21, 12),
+  });
+  // Terça não entra no padrão aprendido de dias úteis.
+  assert.equal(result.isPlannedWorkday, false);
+  // A receita cancelada do dia não reduz o restante da meta.
+  assert.equal(result.revenueBeforeToday, 0);
+  assert.equal(result.remainingBeforeToday, 600);
+});
+
+test("análise de desempenho exclui canceladas da receita atual e projeção", () => {
+  const result = goalPerformanceAnalysis(
+    [
+      delivery("hoje", "2026-10-01T08:00:00", 100),
+      cancelled("cx-hoje", "2026-10-01T09:00:00", 5_000),
+    ],
+    new Date(2026, 9, 1, 12),
+  );
+  assert.equal(result.currentRevenue, 100);
+  assert.equal(result.projectedRevenue, 3_100);
+});

@@ -346,6 +346,7 @@ const DeliveryHistoryItem = memo(function DeliveryHistoryItem({
     if (updateDelivery.isPending) return;
     const at = new Date().toISOString();
     const started = delivery.started_at ?? delivery.occurred_at;
+    const previousStatus = delivery.status ?? "concluida";
     try {
       await updateDelivery.mutateAsync({
         id: delivery.id,
@@ -356,9 +357,31 @@ const DeliveryHistoryItem = memo(function DeliveryHistoryItem({
         },
       });
       setFinishing(null);
-      toast.message("Entrega cancelada. Ela continua no histórico, mas não conta para metas.");
+      toast.message("Entrega cancelada. Ela continua no histórico, mas não conta para metas.", {
+        action: {
+          label: "Desfazer",
+          onClick: () =>
+            void updateDelivery
+              .mutateAsync({ id: delivery.id, values: { status: previousStatus } })
+              .then(() => toast.success("Cancelamento desfeito."))
+              .catch(() => toast.error("Não foi possível reverter o cancelamento.")),
+        },
+      });
     } catch {
       toast.error("Não foi possível cancelar a entrega");
+    }
+  }
+  /** Reativa uma entrega cancelada (volta a contar para métricas e metas). */
+  async function restoreDelivery(delivery: Delivery) {
+    if (updateDelivery.isPending) return;
+    try {
+      await updateDelivery.mutateAsync({
+        id: delivery.id,
+        values: { status: delivery.started_at ? "em_rota" : "concluida" },
+      });
+      toast.success("Entrega reativada. Ela volta a contar para metas e relatórios.");
+    } catch {
+      toast.error("Não foi possível reativar a entrega");
     }
   }
 
@@ -402,6 +425,19 @@ const DeliveryHistoryItem = memo(function DeliveryHistoryItem({
               </span>
             ) : null}
           </p>
+          {status === "cancelada" ? (
+            <p className="mt-1 text-xs text-muted-foreground">
+              Não conta para metas, receita ou relatórios.{" "}
+              <button
+                type="button"
+                className="font-medium text-primary underline-offset-2 hover:underline"
+                disabled={updateDelivery.isPending}
+                onClick={() => void restoreDelivery(d)}
+              >
+                Reativar entrega
+              </button>
+            </p>
+          ) : null}
           <p className="text-xs text-muted-foreground">
             {dateTimeLabel(d.occurred_at)} · {paymentMethodLabel(d.payment_method)} ·{" "}
             {num(Number(d.distance_km))} km · {minutesLabel(deliveryMinutes(d))} em entrega ·{" "}

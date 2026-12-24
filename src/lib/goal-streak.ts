@@ -57,7 +57,7 @@ export function goalDailyStreak(input: {
   deliveries: Pick<Delivery, "occurred_at" | "earnings" | "tip" | "status">[];
   dailyTarget: number;
   now?: Date;
-  restDays?: Set<number>;
+  restDays?: Set<number> | undefined;
   /** Máximo de dias varridos — evita loops longos com histórico extenso. */
   lookbackDays?: number;
 }): GoalStreak {
