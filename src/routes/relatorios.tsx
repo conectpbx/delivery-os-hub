@@ -14,7 +14,6 @@ import { AppShell } from "@/components/AppShell";
 import { OperationTimeStats } from "@/components/OperationTimeStats";
 import { JourneyPauseReport } from "@/components/JourneyPauseReport";
 import { useOperationTime } from "@/lib/use-operation-time";
-import { deliveryMinutes } from "@/lib/operation-time";
 import { EmptyState, SectionCard, StatCard } from "@/components/ui-kit";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -25,16 +24,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useDeliveries, useExpenses, useFuelings, useMaintenances, useProfile } from "@/lib/data";
-import {
-  brl,
-  dateTimeLabel,
-  downloadCsv,
-  minutesLabel,
-  monthLabel,
-  num,
-  paymentMethodLabel,
-  localDateValue,
-} from "@/lib/format";
+import { brl, minutesLabel, monthLabel, num } from "@/lib/format";
 import {
   byMonth,
   byMonthRecordedCosts,
@@ -43,11 +33,19 @@ import {
   filterByRange,
   maintenanceReservePerKm,
   reportBreakdown,
+  startOfMonth,
   summarizeOperational,
   summarizeRecordedCosts,
   type ReportGranularity,
 } from "@/lib/metrics";
 import { PeriodFilter, PeriodSummary, usePeriodSelection } from "@/components/PeriodFilter";
+import {
+  exportBreakdownCsv,
+  exportCostsCsv,
+  exportDeliveriesCsv,
+  exportJourneysCsv,
+  exportMonthsCsv,
+} from "@/lib/report-exports";
 
 export const Route = createFileRoute("/relatorios")({
   head: () => ({
@@ -120,10 +118,37 @@ function Relatorios() {
     [fuelingsData, period.fromDate, period.toDate],
   );
 
+  // Resumo mensal usa sempre os últimos 12 meses: busca no servidor apenas o recorte
+  // necessário em vez de carregar todo o histórico do usuário.
+  const monthsFrom = useMemo(() => {
+    const from = new Date(period.toDate);
+    from.setMonth(from.getMonth() - 11);
+    return startOfMonth(from);
+  }, [period.toDate]);
+  const monthDeliveries = useDeliveries({ from: monthsFrom, to: period.toDate });
+  const monthExpenses = useExpenses({ from: monthsFrom, to: period.toDate });
+  const monthFuelings = useFuelings({ from: monthsFrom, to: period.toDate });
+  const monthMaintenances = useMaintenances({ from: monthsFrom, to: period.toDate });
+  const monthDeliveriesData = useMemo(
+    () => monthDeliveries.data ?? [],
+    [monthDeliveries.data],
+  );
+  const monthExpensesData = useMemo(() => monthExpenses.data ?? [], [monthExpenses.data]);
+  const monthFuelingsData = useMemo(() => monthFuelings.data ?? [], [monthFuelings.data]);
+  const monthMaintenancesData = useMemo(
+    () => monthMaintenances.data ?? [],
+    [monthMaintenances.data],
+  );
+
   const months = useMemo(
     () =>
-      byMonthRecordedCosts(deliveriesData, expensesData, fuelingsData, maintenancesData).slice(-12),
-    [deliveriesData, expensesData, fuelingsData, maintenancesData],
+      byMonthRecordedCosts(
+        monthDeliveriesData,
+        monthExpensesData,
+        monthFuelingsData,
+        monthMaintenancesData,
+      ).slice(-12),
+    [monthDeliveriesData, monthExpensesData, monthFuelingsData, monthMaintenancesData],
   );
   const totalBase = useMemo(
     () => summarizeRecordedCosts(perDeliveries, perExpenses, perMaint, perFuelings),
@@ -139,19 +164,27 @@ function Relatorios() {
       }),
     [perDeliveries, expensesData, cpk, maintenanceReserve, period.fromDate, period.toDate],
   );
-  const bonusIncome = bonusTotal(challenges.data ?? [], period.fromDate, period.toDate);
-  const total = addBonusIncome(totalBase, bonusIncome);
-  const operational = addBonusIncome(operationalBase, bonusIncome);
+  const bonusIncome = useMemo(
+    () => bonusTotal(challenges.data ?? [], period.fromDate, period.toDate),
+    [challenges.data, period.fromDate, period.toDate],
+  );
+  const total = useMemo(() => addBonusIncome(totalBase, bonusIncome), [totalBase, bonusIncome]);
+  const operational = useMemo(
+    () => addBonusIncome(operationalBase, bonusIncome),
+    [operationalBase, bonusIncome],
+  );
   const operationalMonths = useMemo(
-    () => byMonth(deliveriesData, expensesData, cpk + maintenanceReserve.costPerKm).slice(-12),
-    [deliveriesData, expensesData, cpk, maintenanceReserve.costPerKm],
+    () =>
+      byMonth(monthDeliveriesData, monthExpensesData, cpk + maintenanceReserve.costPerKm).slice(
+        -12,
+      ),
+    [monthDeliveriesData, monthExpensesData, cpk, maintenanceReserve.costPerKm],
   );
   const categories = useMemo(() => costsByCategory(perExpenses), [perExpenses]);
   const totalCost = total.fuelCost + total.otherCost + total.maintenanceCost;
   const totalMinutes = time.totalMin;
   const activeDays = useMemo(
-    () =>
-      new Set(perDeliveries.map((delivery) => localDateValue(new Date(delivery.occurred_at)))).size,
+    () => new Set(perDeliveries.map((delivery) => delivery.occurred_at.slice(0, 10))).size,
     [perDeliveries],
   );
   const breakdown = useMemo(
@@ -202,125 +235,25 @@ function Relatorios() {
   );
 
   function exportDeliveries() {
-    downloadCsv("entregas-delivery-os.csv", [
-      [
-        "Data",
-        "Aplicativo",
-        "Forma de recebimento",
-        "Ganho",
-        "Gratificação do cliente",
-        "KM",
-        "Duração (min)",
-        "Parado (min)",
-        "Destino",
-        "Início da entrega",
-        "Término da entrega",
-        "Estimativa da rota (min)",
-      ],
-      ...perDeliveries.map((d) => [
-        dateTimeLabel(d.occurred_at),
-        d.app_name,
-        paymentMethodLabel(d.payment_method),
-        Number(d.earnings),
-        Number(d.tip),
-        Number(d.distance_km),
-        deliveryMinutes(d, time.now),
-        Number(d.idle_min),
-        d.dropoff_address ?? "",
-        d.started_at || d.ended_at || d.status === "em_rota" || d.status === "cancelada"
-          ? dateTimeLabel(d.started_at ?? d.occurred_at)
-          : "",
-        d.ended_at ? dateTimeLabel(d.ended_at) : "",
-        d.estimated_duration_min ?? "",
-      ]),
-    ]);
+    exportDeliveriesCsv(perDeliveries, time.now);
   }
 
   function exportMonths() {
-    downloadCsv("resumo-mensal-delivery-os.csv", [
-      [
-        "Mês",
-        "Receita de entregas (sem bonificações)",
-        "KM",
-        "Custos",
-        "Lucro (sem bonificações)",
-        "Entregas",
-      ],
-      ...months.map((m) => [monthLabel(m.month), m.revenue, m.km, m.cost, m.profit, m.count]),
-    ]);
+    exportMonthsCsv(months);
   }
 
   function exportCosts() {
-    downloadCsv("custos-delivery-os.csv", [
-      ["Item", "Valor", "Tipo"],
-      ...costRows.map((r) => [r.label, r.value, "Pago"]),
-      ["Reserva de manutenção", operational.maintenanceCost, "Operacional (não somar ao pago)"],
-    ]);
+    exportCostsCsv(costRows, operational);
   }
 
   function exportBreakdown() {
-    downloadCsv(`detalhamento-${granularity}-delivery-os.csv`, [
-      [
-        "Período",
-        "Entregas",
-        "KM",
-        "Horas em entrega",
-        "Horas paradas",
-        "Horas de jornada registrada",
-        "Horas totais consideradas",
-        "Horas fora das entregas",
-        "Horas em pausas",
-        "Receita de entregas (sem bonificações)",
-        "Combustível",
-        "Outros gastos",
-        "Manutenção",
-        "Custos totais",
-        "Lucro (sem bonificações)",
-        "Receita/KM",
-        "Custo/KM",
-        "Lucro/Hora",
-      ],
-      ...breakdown.map((row) => [
-        breakdownLabel(row.from, row.to, granularity),
-        row.count,
-        row.distance,
-        row.workedMin / 60,
-        row.idleMin / 60,
-        row.journeyMin / 60,
-        row.totalMin / 60,
-        row.unassignedMin / 60,
-        row.pauseMin / 60,
-        row.revenue,
-        row.fuelCost,
-        row.otherCost,
-        row.maintenanceCost,
-        row.totalCost,
-        row.profit,
-        row.revenuePerKm,
-        row.costPerKm,
-        row.profitPerHour,
-      ]),
-    ]);
+    exportBreakdownCsv(breakdown, granularity, (row) =>
+      breakdownLabel(row.from, row.to, granularity),
+    );
   }
 
   function exportJourneys() {
-    downloadCsv("jornadas-delivery-os.csv", [
-      ["Início", "Término", "Duração (min)", "KM", "Fonte"],
-      ...time.records
-        .filter(
-          (j) =>
-            Date.parse(j.started_at) <= period.toDate.getTime() &&
-            Date.parse(j.ended_at ?? time.now.toISOString()) >= period.fromDate.getTime(),
-        )
-        .map((j) => [
-          dateTimeLabel(j.started_at),
-          j.ended_at ? dateTimeLabel(j.ended_at) : "Em andamento",
-          ((j.ended_at ? Date.parse(j.ended_at) : time.now.getTime()) - Date.parse(j.started_at)) /
-            60000,
-          j.distance_km,
-          j.source,
-        ]),
-    ]);
+    exportJourneysCsv(time.records, period.fromDate, period.toDate, time.now);
   }
 
   return (

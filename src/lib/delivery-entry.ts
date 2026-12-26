@@ -145,5 +145,7 @@ export function deliveryEntryMoney(
   tip: number,
   mode: "quick" | "full",
 ) {
-  return deliveryMoney(gross, mode === "quick" ? 0 : feePercent, mode === "quick" ? 0 : tip);
+  // No modo Rápido a taxa é o padrão do aplicativo; a bonificação/gratificação
+  // digitada pelo entregador entra na receita (soma-se ao líquido).
+  return deliveryMoney(gross, feePercent, tip);
 }

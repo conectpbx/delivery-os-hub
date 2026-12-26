@@ -793,11 +793,13 @@ export const DeliveryEntry = memo(function DeliveryEntry({ trip }: { trip: TripS
             apps={apps.data ?? []}
             app={form.app_name}
             value={form.earnings}
+            tip={form.tip}
             payment={form.payment_method}
             frequent={frequent}
             busy={insert.isPending || geoTarget !== null}
             select={selectApp}
             change={setGross}
+            changeTip={(v) => set("tip", v)}
             save={() => void save()}
           />
         ) : (
