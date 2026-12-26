@@ -4,27 +4,11 @@ import { useMemo, useState } from "react";
 import { CalendarRange } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { PERIODS, type Period } from "@/lib/metrics";
+import { endOfDay, PERIODS, startOfDay, type Period } from "@/lib/metrics";
+import { parseDateValue } from "@/lib/format";
 import { useCalendarNow } from "@/hooks/useCalendarNow";
 
-const parse = (s: string) => {
-  const [y, m, d] = s.split("-").map(Number);
-  return new Date(y ?? 1970, (m ?? 1) - 1, d ?? 1);
-};
-
-const startOf = (s: string) => {
-  const d = parse(s);
-  d.setHours(0, 0, 0, 0);
-  return d;
-};
-
-const endOf = (s: string) => {
-  const d = parse(s);
-  d.setHours(23, 59, 59, 999);
-  return d;
-};
-
-const prettyDate = (s: string) => parse(s).toLocaleDateString("pt-BR");
+const prettyDate = (s: string) => parseDateValue(s).toLocaleDateString("pt-BR");
 
 export type PeriodSelection = {
   key: string;
@@ -36,6 +20,8 @@ export type PeriodSelection = {
   setPreset: (p: Period) => void;
   setFrom: (v: string) => void;
   setTo: (v: string) => void;
+  /** Abre o painel de datas personalizadas sem alterar o intervalo atual. */
+  openCustom: () => void;
 };
 
 export function usePeriodSelection(defaultIndex = 0): PeriodSelection {
@@ -53,25 +39,29 @@ export function usePeriodSelection(defaultIndex = 0): PeriodSelection {
       preset && state.key !== "custom"
         ? preset.label
         : `${prettyDate(dates.from)} — ${prettyDate(dates.to)}`;
+    const setFrom = (v: string) =>
+      setState((s) => ({
+        key: "custom",
+        customDates: changePeriodDate(dates, "from", v),
+      }));
     return {
       key: state.key,
       label,
       from: dates.from,
       to: dates.to,
-      fromDate: startOf(dates.from),
-      toDate: endOf(dates.to),
+      fromDate: startOfDay(parseDateValue(dates.from)),
+      toDate: endOfDay(parseDateValue(dates.to)),
       setPreset: (p: Period) =>
-        setState((s) => ({ ...s, key: p.key, customDates: presetDates(p) })),
-      setFrom: (v: string) =>
-        setState((s) => ({
-          key: "custom",
-          customDates: changePeriodDate(dates, "from", v),
-        })),
+        setState((s) => ({ ...s, key: p.key, customDates: presetDates(p, now) })),
+      setFrom,
       setTo: (v: string) =>
         setState((s) => ({
           key: "custom",
           customDates: changePeriodDate(dates, "to", v),
         })),
+      // Abre o painel de datas sem regravar o intervalo já selecionado.
+      openCustom: () =>
+        setState((s) => (s.key === "custom" ? s : { ...s, key: "custom" })),
     };
   }, [now, state]);
 }
@@ -101,7 +91,7 @@ export function PeriodFilter({ selection }: { selection: PeriodSelection }) {
           aria-pressed={selection.key === "custom"}
           variant={selection.key === "custom" ? "default" : "ghost"}
           className="min-h-11 shrink-0 px-3 text-xs"
-          onClick={() => selection.setFrom(selection.from)}
+          onClick={selection.openCustom}
         >
           Personalizado
         </Button>
@@ -128,6 +118,7 @@ export function PeriodSummary({ selection }: { selection: PeriodSelection }) {
           <Input
             type="date"
             value={selection.from}
+            max={selection.to || undefined}
             onChange={(event) => selection.setFrom(event.target.value)}
             className="mt-1 min-h-11 w-full min-w-0 text-base"
           />
@@ -137,6 +128,7 @@ export function PeriodSummary({ selection }: { selection: PeriodSelection }) {
           <Input
             type="date"
             value={selection.to}
+            min={selection.from || undefined}
             onChange={(event) => selection.setTo(event.target.value)}
             className="mt-1 min-h-11 w-full min-w-0 text-base"
           />

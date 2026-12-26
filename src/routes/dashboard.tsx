@@ -68,14 +68,12 @@ export const Route = createFileRoute("/dashboard")({
   component: Dashboard,
 });
 
-const RANGES = [
-  { key: "1", label: "Hoje", days: 1, monthOffset: null },
-  { key: "7", label: "Semanal", days: 7, monthOffset: null },
-  { key: "month", label: "Mês atual", days: 0, monthOffset: 0 },
-  { key: "prev-month", label: "Mês anterior", days: 0, monthOffset: -1 },
-] as const;
-
 const WEEKDAYS = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
+
+/** Presets de período exibidos no dashboard (subconjunto de PERIODS, sem duplicar definição). */
+const RANGES = PERIODS.filter((p) =>
+  ["1", "7", "month", "prev-month"].includes(p.key),
+) as readonly (typeof PERIODS)[number][];
 
 function Dashboard() {
   const now = useCalendarNow();
