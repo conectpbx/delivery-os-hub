@@ -2,9 +2,7 @@ import { completionDistanceKm } from "@/lib/distance-values";
 import { gpsDistanceKm } from "./DeliveryEntry";
 
 /** Tempo parado (min) estimado a partir dos horários de registro das paradas (GPS automático). */
-export function idleMinutesFromStops(
-  stops: { recorded_at?: string | null }[],
-): number | null {
+export function idleMinutesFromStops(stops: { recorded_at?: string | null }[]): number | null {
   const times = stops
     .map((s) => (s.recorded_at ? Date.parse(s.recorded_at) : NaN))
     .filter(Number.isFinite)

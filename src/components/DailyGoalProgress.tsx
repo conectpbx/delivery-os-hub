@@ -94,9 +94,7 @@ export function DailyGoalProgress() {
             </p>
           </div>
         </div>
-        <span className="shrink-0 text-sm font-semibold tabular-nums">
-          {Math.floor(percent)}%
-        </span>
+        <span className="shrink-0 text-sm font-semibold tabular-nums">{Math.floor(percent)}%</span>
       </div>
       <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-muted">
         <div

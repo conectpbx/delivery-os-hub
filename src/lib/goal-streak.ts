@@ -21,7 +21,10 @@ export function revenueByBusinessDay(
   for (const delivery of deliveries) {
     if (!isCountable(delivery)) continue;
     const key = businessDayKey(delivery.occurred_at);
-    totals.set(key, (totals.get(key) ?? 0) + Number(delivery.earnings ?? 0) + Number(delivery.tip ?? 0));
+    totals.set(
+      key,
+      (totals.get(key) ?? 0) + Number(delivery.earnings ?? 0) + Number(delivery.tip ?? 0),
+    );
   }
   return totals;
 }

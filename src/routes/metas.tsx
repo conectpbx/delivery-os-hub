@@ -33,12 +33,7 @@ import {
 } from "@/lib/data";
 import { brl, dec, monthKey, monthLabel, num } from "@/lib/format";
 import { useGoalCelebrations } from "@/lib/celebrate";
-import {
-  byMonth,
-  costPerKm,
-  goalPerformanceAnalysis,
-  savedRevenueGoal,
-} from "@/lib/metrics";
+import { byMonth, costPerKm, goalPerformanceAnalysis, savedRevenueGoal } from "@/lib/metrics";
 import { useCalendarNow } from "@/hooks/useCalendarNow";
 import { useDailyGoalPlan } from "@/hooks/useDailyGoalPlan";
 

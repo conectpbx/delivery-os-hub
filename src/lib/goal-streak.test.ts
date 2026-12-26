@@ -71,14 +71,22 @@ test("projeção estima data pela média dos dias ativos, ignorando canceladas",
 
 test("projeção retorna null quando a meta do mês já foi batida", () => {
   assert.equal(
-    goalCompletionForecast({ deliveries: forecastDeliveries, monthTarget: 900, date: new Date(day(3)) }),
+    goalCompletionForecast({
+      deliveries: forecastDeliveries,
+      monthTarget: 900,
+      date: new Date(day(3)),
+    }),
     null,
   );
 });
 
 test("projeção retorna null sem meta mensal", () => {
   assert.equal(
-    goalCompletionForecast({ deliveries: forecastDeliveries, monthTarget: 0, date: new Date(day(3)) }),
+    goalCompletionForecast({
+      deliveries: forecastDeliveries,
+      monthTarget: 0,
+      date: new Date(day(3)),
+    }),
     null,
   );
 });

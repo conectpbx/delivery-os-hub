@@ -539,7 +539,7 @@ export function adaptiveDailyRevenueGoal(input: {
   // Override manual de folgas (0=domingo … 6=sábado): remove dias do padrão
   // aprendido mesmo que o histórico indique atividade neles.
   const restDays = new Set<number>(
-    Array.isArray(profile?.rest_days) ? profile?.rest_days ?? [] : [],
+    Array.isArray(profile?.rest_days) ? (profile?.rest_days ?? []) : [],
   );
 
   const emptyPlan = {
@@ -591,9 +591,10 @@ export function adaptiveDailyRevenueGoal(input: {
       .filter((weekday) => !restDays.has(weekday)),
   );
   // Sem padrão aprendido, as folgas manuais ainda definem os dias planejados.
-  const manualPlanWeekdays = restDays.size > 0 && restDays.size < 7
-    ? new Set([0, 1, 2, 3, 4, 5, 6].filter((day) => !restDays.has(day)))
-    : null;
+  const manualPlanWeekdays =
+    restDays.size > 0 && restDays.size < 7
+      ? new Set([0, 1, 2, 3, 4, 5, 6].filter((day) => !restDays.has(day)))
+      : null;
   const effectivePattern =
     (usesWorkPattern && plannedWeekdays.size > 0) || manualPlanWeekdays !== null;
   const workdaySet =
@@ -627,7 +628,12 @@ export function goalCompletionForecast(input: {
   deliveries: Pick<Delivery, "occurred_at" | "earnings" | "tip" | "status">[];
   monthTarget: number;
   date?: Date;
-}): { remainingRevenue: number; averageDailyRevenue: number; estimatedDays: number; date: Date } | null {
+}): {
+  remainingRevenue: number;
+  averageDailyRevenue: number;
+  estimatedDays: number;
+  date: Date;
+} | null {
   const date = input.date ?? new Date();
   if (input.monthTarget <= 0) return null;
 
