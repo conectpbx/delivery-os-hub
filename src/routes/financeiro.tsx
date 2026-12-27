@@ -4,7 +4,7 @@ import { BonusIncome } from "@/components/BonusIncome";
 import { bonusTotal, addBonusIncome } from "@/lib/app-challenges";
 import { useAppChallenges } from "@/lib/data";
 import { createFileRoute } from "@tanstack/react-router";
-import { useCallback, useMemo, useState, useId } from "react";
+import { useCallback, useEffect, useMemo, useState, useId } from "react";
 import { LocateFixed, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
@@ -35,6 +35,8 @@ import {
   costPerKm,
   filterByRange,
   maintenanceReservePerKm,
+  measuredCostPerKm,
+  measuredFuelEfficiency,
   summarizeOperational,
   summarizeRecordedCosts,
 } from "@/lib/metrics";
@@ -63,6 +65,51 @@ export const Route = createFileRoute("/financeiro")({
 });
 
 const CATEGORIES = ["Alimentação", "Aluguel de moto", "Seguro", "Multa", "Pedágio", "Outros"];
+
+/** Exigência de confirmação em dois toques: o botão fica armado por alguns segundos. */
+function useConfirmAction(onConfirm: () => void, resetMs = 4000) {
+  const [armedKey, setArmedKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (!armedKey) return;
+    const timer = setTimeout(() => setArmedKey(null), resetMs);
+    return () => clearTimeout(timer);
+  }, [armedKey, resetMs]);
+  const trigger = useCallback(
+    (key: string) => {
+      if (armedKey === key) {
+        setArmedKey(null);
+        onConfirm();
+      } else {
+        setArmedKey(key);
+      }
+    },
+    [armedKey, onConfirm],
+  );
+  return { armedKey, trigger };
+}
+
+function DeleteButton({
+  label,
+  onConfirm,
+}: {
+  label: string;
+  onConfirm: () => void;
+}) {
+  const confirm = useConfirmAction(onConfirm);
+  const armed = confirm.armedKey != null;
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      aria-label={armed ? `Confirme para excluir ${label}` : `Excluir ${label}`}
+      title={armed ? "Toque novamente para confirmar" : "Excluir"}
+      className={armed ? "bg-destructive/10 text-destructive" : undefined}
+      onClick={() => confirm.trigger("arm")}
+    >
+      <Trash2 className="size-4 text-destructive" />
+    </Button>
+  );
+}
 
 function Financeiro() {
   const period = usePeriodSelection(0);
@@ -125,6 +172,8 @@ function Financeiro() {
     fuelTotal,
     averageFuelPrice,
     lastOdometer,
+    measuredEfficiency,
+    measuredCpk,
   } = useMemo(() => {
     const cpk = costPerKm(fuelings.data ?? [], profile.data);
     const maintenanceReserve = maintenanceReservePerKm(maintenances.data ?? []);
@@ -153,10 +202,15 @@ function Financeiro() {
       period.toDate,
     );
     const cashBase = summarizeRecordedCosts(perDeliveries, perExpenses, perMaint, perFuelings);
+    // O custo por km do lucro operacional usa o consumo medido nos abastecimentos
+    // quando há histórico confiável; o perfil continua sendo o fallback.
+    const measuredEfficiency = measuredFuelEfficiency(fuelings.data ?? []);
+    const measuredCpk = measuredCostPerKm(fuelings.data ?? []);
+    const effectiveCpk = measuredCpk ?? cpk;
     const operationalBase = summarizeOperational(
       perDeliveries,
       expenses.data ?? [],
-      cpk,
+      effectiveCpk,
       maintenanceReserve.costPerKm,
       {
         from: period.fromDate,
@@ -171,7 +225,7 @@ function Financeiro() {
     const fuelTotal = perFuelings.reduce((a, f) => a + Number(f.total), 0);
     const lastOdometer = (fuelings.data ?? []).find((f) => f.odometer != null)?.odometer ?? null;
     return {
-      cpk,
+      cpk: effectiveCpk,
       maintenanceReserve,
       perDeliveries,
       perExpenses,
@@ -185,6 +239,8 @@ function Financeiro() {
       fuelTotal,
       averageFuelPrice: avgFuelPrice(fuelings.data ?? []),
       lastOdometer,
+      measuredEfficiency,
+      measuredCpk,
     };
   }, [
     fuelings.data,
@@ -255,7 +311,9 @@ function Financeiro() {
         <StatCard
           label="Lucro operacional estimado"
           value={brl(operational.profit)}
-          hint={`Custo estimado ${brl(cpk + maintenanceReserve.costPerKm)}/km · reserva ${brl(operational.maintenanceCost)}`}
+          hint={`Custo ${brl(cpk + maintenanceReserve.costPerKm)}/km ${
+            measuredCpk != null ? "(consumo medido)" : "(estimado)"
+          } · reserva ${brl(operational.maintenanceCost)}`}
           tone={operational.profit >= 0 ? "success" : "destructive"}
         />
       </div>
@@ -405,14 +463,10 @@ function Financeiro() {
                     </span>
                     <span className="flex items-center gap-2 font-medium tabular-nums">
                       {brl(Number(f.total))}
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        aria-label={`Excluir abastecimento de ${dateLabel(f.occurred_at)}`}
-                        onClick={() => delFuel.mutate(f.id)}
-                      >
-                        <Trash2 className="size-4 text-destructive" />
-                      </Button>
+                      <DeleteButton
+                        label={`abastecimento de ${dateLabel(f.occurred_at)}`}
+                        onConfirm={() => delFuel.mutate(f.id)}
+                      />
                     </span>
                   </li>
                 ))}
@@ -548,14 +602,10 @@ function Financeiro() {
                     </span>
                     <span className="flex items-center gap-2 font-medium tabular-nums">
                       {brl(Number(x.amount))}
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        aria-label={`Excluir despesa de ${x.category}`}
-                        onClick={() => delExpense.mutate(x.id)}
-                      >
-                        <Trash2 className="size-4 text-destructive" />
-                      </Button>
+                      <DeleteButton
+                        label={`despesa de ${x.category}`}
+                        onConfirm={() => delExpense.mutate(x.id)}
+                      />
                     </span>
                   </li>
                 ))}
@@ -593,12 +643,50 @@ function Financeiro() {
             title="Consumo do veículo"
             description="Usado para calcular o custo por quilômetro"
           >
+            {measuredEfficiency != null ? (
+              <div className="mb-4 rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm">
+                <p className="font-semibold">
+                  Consumo real medido: {num(measuredEfficiency)} km/L
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Calculado a partir dos seus abastecimentos com odômetro. Com três ou mais ciclos
+                  completos, o lucro operacional passa a usar esse valor em vez da estimativa
+                  manual.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="mt-2"
+                  onClick={() => setEff(String(Math.round(measuredEfficiency * 10) / 10))}
+                >
+                  Usar como consumo padrão
+                </Button>
+              </div>
+            ) : (
+              <p className="mb-4 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
+                Registre abastecimentos com odômetro para medirmos o consumo real do seu veículo.
+                Após três ciclos completos, o cálculo do lucro fica automático e mais preciso.
+              </p>
+            )}
             <form
               className="flex flex-wrap items-end gap-3"
               onSubmit={async (e) => {
                 e.preventDefault();
-                await saveProfile.mutateAsync({ fuel_efficiency: Number(eff || 12) });
-                toast.success("Consumo atualizado");
+                const value = dec(eff);
+                if (eff && !(value > 0 && value <= 100)) {
+                  toast.error("Informe um consumo entre 1 e 100 km/L");
+                  return;
+                }
+                try {
+                  await saveProfile.mutateAsync({ fuel_efficiency: value || 12 });
+                  setEff("");
+                  toast.success("Consumo atualizado");
+                } catch (error) {
+                  toast.error(
+                    error instanceof Error ? error.message : "Não foi possível salvar o consumo",
+                  );
+                }
               }}
             >
               <div className="min-w-0 space-y-2">
@@ -613,8 +701,8 @@ function Financeiro() {
                   onChange={(e) => setEff(e.target.value)}
                 />
               </div>
-              <Button type="submit" variant="secondary">
-                Atualizar
+              <Button type="submit" variant="secondary" disabled={saveProfile.isPending}>
+                {saveProfile.isPending ? "Salvando…" : "Atualizar"}
               </Button>
             </form>
           </SectionCard>

@@ -207,6 +207,68 @@ export function proratedExpenseTotal(expenses: Expense[], from: Date, to: Date) 
   }, 0);
 }
 
+export type FuelEfficiencySample = {
+  liters: number;
+  km: number | null;
+};
+
+/**
+ * Consome o histórico de abastecimentos (mais recente primeiro) e devolve os
+ * pares "tanque" para medir o consumo real do veículo: litros cheios +
+ * quilômetros rodados desde o último abastecimento completo. Abastecimentos
+ * parciais são somados ao tanque em andamento; odômetros zerados ou
+ * inconsistentes (menores que a leitura anterior) reiniciam a amostra sem
+ * contaminar a média.
+ */
+export function fuelEfficiencySamples(fuelings: Fueling[]): FuelEfficiencySample[] {
+  const samples: FuelEfficiencySample[] = [];
+  let pendingLiters = 0;
+  let fullTankOdometer: number | null = null;
+
+  for (const fueling of [...fuelings].sort(
+    (a, b) => parseDateValue(b.occurred_at).getTime() - parseDateValue(a.occurred_at).getTime(),
+  )) {
+    const liters = Number(fueling.liters);
+    if (!Number.isFinite(liters) || liters <= 0) continue;
+    const rawOdometer = Number(fueling.odometer);
+    const odometer = Number.isFinite(rawOdometer) && rawOdometer > 0 ? rawOdometer : null;
+
+    if (fullTankOdometer != null && odometer != null && odometer >= fullTankOdometer) {
+      samples.push({ liters: pendingLiters + liters, km: odometer - fullTankOdometer });
+    } else if (odometer == null && fullTankOdometer != null) {
+      // Leitura sem odômetro não fecha o tanque, mas ainda soma litros a ele.
+      pendingLiters += liters;
+      continue;
+    }
+    pendingLiters = 0;
+    fullTankOdometer = odometer;
+  }
+
+  return samples.filter((sample) => sample.km != null && sample.km > 0);
+}
+
+/**
+ * Eficiência média (km/L) observada nos abastecimentos. Exige pelo menos três
+ * ciclos completos para não punir o cálculo com dados esparsos; caso contrário
+ * retorna null e o perfil (fallback padrão) continua sendo a fonte do custo.
+ */
+export function measuredFuelEfficiency(fuelings: Fueling[]): number | null {
+  const samples = fuelEfficiencySamples(fuelings);
+  if (samples.length < 3) return null;
+  const liters = samples.reduce((sum, sample) => sum + sample.liters, 0);
+  const km = samples.reduce((sum, sample) => sum + (sample.km ?? 0), 0);
+  if (liters <= 0 || km <= 0) return null;
+  const efficiency = km / liters;
+  // Faixa plausível para motos/veículos de entrega; fora disso é dado inválido.
+  return efficiency >= 2 && efficiency <= 60 ? efficiency : null;
+}
+
+/** Custo estimado de combustível por quilômetro usando o consumo medido, quando confiável. */
+export function measuredCostPerKm(fuelings: Fueling[]) {
+  const efficiency = measuredFuelEfficiency(fuelings);
+  return efficiency ? avgFuelPrice(fuelings) / efficiency : null;
+}
+
 export function inRange(iso: string, from: Date, to: Date) {
   const d = parseDateValue(iso).getTime();
   return d >= from.getTime() && d <= to.getTime();
