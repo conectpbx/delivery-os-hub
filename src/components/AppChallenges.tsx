@@ -5,8 +5,10 @@ import { useAppChallenges, useApps, useDeliveries, type Delivery } from "@/lib/d
 import {
   challengeProgress,
   challengeSchema,
+  challengeTargetLabel,
   normalizedApp,
   type AppChallenge,
+  type ChallengeMetric,
 } from "@/lib/app-challenges";
 import { useSaveChallenge } from "@/lib/use-app-challenges";
 import { useCalendarNow } from "@/hooks/useCalendarNow";
@@ -21,13 +23,52 @@ const initialForm = () => ({
   title: "",
   start: localDateValue(),
   end: localDateValue(),
-  metric: "deliveries" as "deliveries" | "revenue",
+  metric: "deliveries" as ChallengeMetric,
   target: "",
   reward: "",
   auto_receive: true,
 });
 const localDateTime = (date: Date) =>
   `${localDateValue(date)}T${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+
+/** Atalhos prontos para desafios que valem para o dia ou períodos comuns. */
+const QUICK_CHALLENGES = [
+  {
+    key: "day",
+    label: "Entrega do dia",
+    description: "Válido para hoje: basta 1 entrega concluída, sem meta de quantidade ou receita.",
+    endDays: 0,
+    metric: "any_delivery" as ChallengeMetric,
+    title: "Faça ao menos 1 entrega hoje",
+  },
+  {
+    key: "week",
+    label: "Semana cheia",
+    description: "7 entregas no aplicativo entre hoje e o próximo domingo.",
+    endDays: 7,
+    metric: "deliveries" as ChallengeMetric,
+    title: "Complete 7 entregas nesta semana",
+  },
+  {
+    key: "month",
+    label: "Meta do mês",
+    description: "R$ 500 em receitas do aplicativo até o fim do mês.",
+    endDays: -1,
+    metric: "revenue" as ChallengeMetric,
+    title: "Fature R$ 500 neste mês",
+  },
+];
+/** endDays: 0 = hoje, -1 = fim do mês, N = próximo domingo (sempre data futura). */
+const quickEnd = (endDays: number) => {
+  const now = new Date();
+  if (endDays === -1) return new Date(now.getFullYear(), now.getMonth() + 1, 0);
+  if (endDays > 0) {
+    const date = new Date(now);
+    date.setDate(date.getDate() + ((7 - date.getDay()) % 7 || 7));
+    return date;
+  }
+  return now;
+};
 
 export function AppChallenges() {
   const challenges = useAppChallenges();
@@ -97,6 +138,17 @@ export function AppChallenges() {
       reward: String(c.reward),
       auto_receive: c.auto_receive ?? false,
     });
+  };
+  const applyQuick = (quick: (typeof QUICK_CHALLENGES)[number]) => {
+    setEditing(undefined);
+    setForm((f) => ({
+      ...f,
+      title: quick.title,
+      metric: quick.metric,
+      start: localDateValue(),
+      end: localDateValue(quickEnd(quick.endDays)),
+      target: quick.metric === "revenue" ? f.target : "1",
+    }));
   };
   const run = async (action: Parameters<typeof mutation.mutateAsync>[0]) => {
     try {
@@ -180,10 +232,18 @@ export function AppChallenges() {
               <select
                 className="flex h-10 w-full rounded-md border border-input bg-background px-3"
                 value={form.metric}
-                onChange={(e) => change("metric", e.target.value)}
+                onChange={(e) => {
+                  const metric = e.target.value as ChallengeMetric;
+                  setForm((f) => ({
+                    ...f,
+                    metric,
+                    target: metric === "any_delivery" ? "1" : f.target,
+                  }));
+                }}
               >
                 <option value="deliveries">Quantidade de entregas</option>
                 <option value="revenue">Receita de entregas (R$)</option>
+                <option value="any_delivery">Válido para o dia — 1 entrega (sem quantidade/receita)</option>
               </select>
             </label>
             <label className="space-y-1 text-sm">
@@ -206,10 +266,15 @@ export function AppChallenges() {
               />
             </label>
             <label className="space-y-1 text-sm">
-              {form.metric === "deliveries" ? "Quantidade necessária" : "Receita necessária (R$)"}
+              {form.metric === "deliveries"
+                ? "Quantidade necessária"
+                : form.metric === "revenue"
+                  ? "Receita necessária (R$)"
+                  : "Entregas necessárias no período"}
               <Input
                 required
                 inputMode="decimal"
+                disabled={form.metric === "any_delivery"}
                 value={form.target}
                 onChange={(e) => change("target", e.target.value)}
               />
@@ -246,13 +311,29 @@ export function AppChallenges() {
               )}
             </div>
           </form>
+          <div role="group" aria-label="Atalhos de desafios" className="mt-3 flex flex-wrap gap-2">
+            {QUICK_CHALLENGES.map((quick) => (
+              <Button
+                key={quick.key}
+                type="button"
+                size="sm"
+                variant="outline"
+                title={quick.description}
+                onClick={() => applyQuick(quick)}
+              >
+                {quick.label}
+              </Button>
+            ))}
+          </div>
           <p className="my-3 text-xs text-muted-foreground">
             O progresso usa o aplicativo e as datas das entregas concluídas, incluindo gratificações
-            do cliente em metas de receita. Regras adicionais da plataforma (aceitação, região,
-            horário) devem ser conferidas no aplicativo de origem. Cadastre somente bonificações que
-            ainda não estejam incluídas no valor das entregas. O crédito automático é registrado na
-            data da validação pelo servidor, após sincronizar as entregas. Ele não confirma um
-            pagamento realizado pelo aplicativo. Desmarque a automação para confirmar manualmente.
+            do cliente em metas de receita. No tipo “válido para o dia”, basta 1 entrega concluída
+            no período, independentemente da quantidade ou da receita. Regras adicionais da
+            plataforma (aceitação, região, horário) devem ser conferidas no aplicativo de origem.
+            Cadastre somente bonificações que ainda não estejam incluídas no valor das entregas. O
+            crédito automático é registrado na data da validação pelo servidor, após sincronizar as
+            entregas. Ele não confirma um pagamento realizado pelo aplicativo. Desmarque a automação
+            para confirmar manualmente.
           </p>
           <div
             role="group"
@@ -309,12 +390,17 @@ export function AppChallenges() {
                       <span className="text-sm font-medium">{progress.status}</span>
                     </div>
                     <p className="mt-1 text-sm text-muted-foreground">
-                      {c.app_name} · {dateTimeLabel(c.starts_at)} a {dateTimeLabel(c.ends_at)}
+                      {c.app_name} · {challengeTargetLabel(c)} · {dateTimeLabel(c.starts_at)} a{" "}
+                      {dateTimeLabel(c.ends_at)}
                     </p>
                     <p className="my-2 text-sm">
-                      {c.metric === "deliveries"
-                        ? `${progress.value} / ${c.target} entregas`
-                        : `${brl(progress.value)} / ${brl(Number(c.target))}`}{" "}
+                      {c.metric === "revenue"
+                        ? `${brl(progress.value)} / ${brl(Number(c.target))}`
+                        : c.metric === "any_delivery"
+                          ? progress.achieved
+                            ? "1 / 1 entrega no período — desafio do dia concluído"
+                            : "0 / 1 entrega no período (qualquer quantidade ou receita)"
+                          : `${progress.value} / ${c.target} entregas`}{" "}
                       · {num(progress.percent, 0)}%
                     </p>
                     <Progress value={progress.percent} aria-label={`Progresso de ${c.title}`} />

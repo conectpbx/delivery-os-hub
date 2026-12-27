@@ -1,6 +1,13 @@
 import { z } from "zod";
 import type { Delivery } from "./data";
 import { isCountable } from "./countable";
+import { brl, num } from "./format";
+
+export const CHALLENGE_METRICS = ["deliveries", "revenue", "any_delivery"] as const;
+export type ChallengeMetric = (typeof CHALLENGE_METRICS)[number];
+
+/** Metas por quantidade exigem número inteiro de entregas. */
+export const quantityMetric = (metric: string) => metric !== "revenue";
 
 export const challengeSchema = z
   .object({
@@ -8,7 +15,7 @@ export const challengeSchema = z
     title: z.string().trim().min(1, "Informe o desafio").max(200),
     starts_at: z.string().datetime(),
     ends_at: z.string().datetime(),
-    metric: z.enum(["deliveries", "revenue"]),
+    metric: z.enum(CHALLENGE_METRICS),
     target: z.number().finite().positive("A meta deve ser maior que zero").lt(1e9),
     auto_receive: z.boolean().default(true),
     reward: z.number().finite().positive("A bonificação deve ser maior que zero").lt(1e9),
@@ -20,7 +27,7 @@ export const challengeSchema = z
         path: ["ends_at"],
         message: "O fim deve ser posterior ao início",
       });
-    if (v.metric === "deliveries" && !Number.isInteger(v.target))
+    if (quantityMetric(v.metric) && !Number.isInteger(v.target))
       ctx.addIssue({
         code: "custom",
         path: ["target"],
@@ -48,10 +55,14 @@ export function challengeProgress(challenge: AppChallenge, deliveries: Delivery[
       at <= now.getTime()
     );
   });
+  // any_delivery: o desafio vale para o dia — basta uma entrega concluída no
+  // período, independentemente da quantidade ou do valor da receita.
   const value =
-    challenge.metric === "deliveries"
-      ? eligible.length
-      : eligible.reduce((n, d) => n + Number(d.earnings) + Number(d.tip), 0);
+    challenge.metric === "revenue"
+      ? eligible.reduce((n, d) => n + Number(d.earnings) + Number(d.tip), 0)
+      : challenge.metric === "any_delivery"
+        ? Math.min(eligible.length, 1)
+        : eligible.length;
   const achieved = value >= Number(challenge.target);
   const status = challenge.received_at
     ? challenge.auto_receive
@@ -70,6 +81,13 @@ export function challengeProgress(challenge: AppChallenge, deliveries: Delivery[
     status,
     percent: Math.min(100, Math.max(0, (value / Number(challenge.target)) * 100)),
   };
+}
+
+/** Rótulo compacto do objetivo para listas e cartões. */
+export function challengeTargetLabel(challenge: AppChallenge) {
+  if (challenge.metric === "revenue") return `meta de ${brl(Number(challenge.target))}`;
+  if (challenge.metric === "any_delivery") return "1 entrega no dia";
+  return `${num(Number(challenge.target), 0)} entregas`;
 }
 
 /** Receipt date determines cash recognition. Goals and delivery counts never include rewards. */
