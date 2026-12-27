@@ -27,7 +27,8 @@ export const challengeSchema = z
         path: ["ends_at"],
         message: "O fim deve ser posterior ao início",
       });
-    if (quantityMetric(v.metric) && !Number.isInteger(v.target))
+    // any_delivery vale para o dia: a meta é fixa (1 entrega), não é editável.
+    if (quantityMetric(v.metric) && v.metric !== "any_delivery" && !Number.isInteger(v.target))
       ctx.addIssue({
         code: "custom",
         path: ["target"],

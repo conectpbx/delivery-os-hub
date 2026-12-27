@@ -897,7 +897,8 @@ export function monthRange(offset = 0, now = new Date()) {
   return { from: startOfMonth(ref), to: endOfMonth(ref) };
 }
 
-export function periodRange(period: Period, now = new Date()) {
+export function periodRange(period: Period | undefined, now = new Date()) {
+  if (!period) return { from: startOfDay(now), to: endOfDay(now) };
   if (period.key === "7") return calendarWeekRange(now);
   if (period.monthOffset !== null) {
     const { from, to } = monthRange(period.monthOffset, now);

@@ -38,6 +38,7 @@ import {
   monthRange,
   maintenanceReservePerKm,
   PERIODS,
+  type Period,
   periodRange,
   startOfDay,
   summarize,
@@ -71,15 +72,16 @@ export const Route = createFileRoute("/dashboard")({
 const WEEKDAYS = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
 
 /** Presets de período exibidos no dashboard (subconjunto de PERIODS, sem duplicar definição). */
-const RANGES = PERIODS.filter((p) =>
+const RANGES: readonly Period[] = PERIODS.filter((p) =>
   ["1", "7", "month", "prev-month"].includes(p.key),
-) as readonly (typeof PERIODS)[number][];
+);
+const DEFAULT_RANGE: Period = RANGES[0] ?? PERIODS[0];
 
 function Dashboard() {
   const now = useCalendarNow();
-  const [range, setRange] = useState<(typeof RANGES)[number]>(RANGES[1]);
+  const [range, setRange] = useState<Period>(DEFAULT_RANGE);
   const challenges = useAppChallenges();
-  const { from, to } = useMemo(() => periodRange(range, now), [now, range]);
+  const { from, to } = useMemo(() => periodRange(range ?? DEFAULT_RANGE, now), [now, range]);
   const deliveryWindow = useMemo(() => {
     const learning = deliveryLearningPeriod(now);
     return {
