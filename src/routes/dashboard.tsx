@@ -77,7 +77,7 @@ const RANGES = PERIODS.filter((p) =>
 
 function Dashboard() {
   const now = useCalendarNow();
-  const [range, setRange] = useState<(typeof RANGES)[number]>(RANGES[1]);
+  const [range, setRange] = useState<(typeof RANGES)[number]>(RANGES[1] ?? RANGES[0]!);
   const challenges = useAppChallenges();
   const { from, to } = useMemo(() => periodRange(range, now), [now, range]);
   const deliveryWindow = useMemo(() => {
