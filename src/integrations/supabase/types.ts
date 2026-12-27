@@ -601,6 +601,7 @@ export type Database = {
           full_name: string | null
           id: string
           monthly_goal: number | null
+          rest_days: Json | null
           updated_at: string
           vehicle: string | null
         }
@@ -612,6 +613,7 @@ export type Database = {
           full_name?: string | null
           id: string
           monthly_goal?: number | null
+          rest_days?: Json | null
           updated_at?: string
           vehicle?: string | null
         }
@@ -622,6 +624,7 @@ export type Database = {
           full_name?: string | null
           id?: string
           monthly_goal?: number | null
+          rest_days?: Json | null
           updated_at?: string
           vehicle?: string | null
         }

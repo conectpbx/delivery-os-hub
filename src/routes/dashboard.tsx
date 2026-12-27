@@ -79,7 +79,8 @@ const DEFAULT_RANGE: Period = RANGES[0] ?? PERIODS[0];
 
 function Dashboard() {
   const now = useCalendarNow();
-  const [range, setRange] = useState<Period>(DEFAULT_RANGE);
+  // Padrão do painel: últimos 7 dias (RANGES[1]); fallback seguro para o primeiro preset.
+  const [range, setRange] = useState<Period>(RANGES[1] ?? DEFAULT_RANGE);
   const challenges = useAppChallenges();
   const { from, to } = useMemo(() => periodRange(range ?? DEFAULT_RANGE, now), [now, range]);
   const deliveryWindow = useMemo(() => {

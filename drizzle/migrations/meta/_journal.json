@@ -99,6 +99,13 @@
       "when": 1798024376954,
       "tag": "0013_cancelled_delivery_status",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1798380478423,
+      "tag": "0014_profile_rest_days",
+      "breakpoints": true
     }
   ]
 }
